@@ -3,7 +3,7 @@
 import numpy as np
 import shapely
 from pyproj import Geod, Transformer
-from PySide6.QtCore import QAbstractTableModel, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractTableModel, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableView, QVBoxLayout, QWidget)
@@ -18,6 +18,12 @@ class MapCanvas(QWidget):
     identified = Signal(float, float, float)
     measured = Signal(str)
     failed = Signal(str)
+    drawn = Signal(str, object)       # mod, harita noktaları
+    vertexPicked = Signal(float, float, float)
+    vertexMoved = Signal(int, float, float)
+    vertexAdded = Signal(float, float)
+    vertexDeleted = Signal(int)
+    dragged = Signal(object, object)  # başlangıç, bitiş
 
     def __init__(self):
         super().__init__()
@@ -25,8 +31,13 @@ class MapCanvas(QWidget):
         self.centre, self.res = (0.0, 0.0), 1.0
         self.mode = "pan"
         self._img = self._img_view = None
-        self._drag = self._box = None
+        self._drag = self._box = self._drag_from = None
         self._line = []
+        self.snapper = None      # (x, y, tolerans) -> (x, y) ya da None
+        self.draw_kind = "Polygon"
+        self.handles, self.links = np.empty((0, 2)), {}
+        self.ghost = None        # taşınan seçimin sınırı
+        self._grab = self._hover = self._cursor = self._snap = None
         self._timer = QTimer(self, singleShot=True, interval=90)
         self._timer.timeout.connect(self.redraw)
         self.setMouseTracking(True)
@@ -37,8 +48,42 @@ class MapCanvas(QWidget):
     def set_mode(self, mode):
         self.mode = mode
         self._line, self._box = [], None
+        self._grab = self._hover = self._cursor = self._snap = None
+        if mode != "vertex":
+            self.set_handles(None)
         self.setCursor({"pan": Qt.OpenHandCursor, "identify": Qt.WhatsThisCursor}.get(mode, Qt.CrossCursor))
         self.update()
+
+    def set_handles(self, xy, links=None):
+        self.handles = np.empty((0, 2)) if xy is None else np.asarray(xy, float)
+        self.links = links or {}
+        self._grab = self._hover = None
+        self.update()
+
+    def snapped(self, pos):
+        xy = self.to_map(pos)
+        self._snap = self.snapper(*xy, 10 * self.res) if self.snapper else None
+        return self._snap or xy
+
+    def _near_handle(self, pos):
+        if not len(self.handles):
+            return None
+        x, y = self.to_map(pos)
+        d = np.hypot(self.handles[:, 0] - x, self.handles[:, 1] - y)
+        i = int(np.nanargmin(d))
+        return i if d[i] <= 8 * self.res else None
+
+    def finish(self):
+        """Çizimi tamamlar (Enter ya da çift tık)."""
+        pts, self._line = self._line[:-1], []
+        self._snap = None
+        self.update()
+        if self.mode in ("draw", "split") and pts:
+            self.drawn.emit(self.mode, pts)
+        elif self.mode in ("measure", "area") and pts:
+            self._line = [*pts, pts[-1]]
+            self.measured.emit(self.measure_text())
+            self._line = []
 
     # --- görünüm
     def extent(self):
@@ -117,7 +162,33 @@ class MapCanvas(QWidget):
             p.setPen(QPen(QColor("#d0342c"), 2))
             p.setBrush(QColor(208, 52, 44, 30))
             pts = QPolygonF([self.to_screen(*q) for q in self._line])
-            p.drawPolygon(pts) if self.mode == "area" else p.drawPolyline(pts)
+            filled = self.mode == "area" or (self.mode == "draw" and self.draw_kind == "Polygon")
+            p.drawPolygon(pts) if filled else p.drawPolyline(pts)
+        if self._drag_from and self.ghost and self._cursor:
+            dx, dy = np.subtract(self._cursor, self._drag_from)
+            a = self.to_screen(self.ghost[0] + dx, self.ghost[3] + dy)
+            b = self.to_screen(self.ghost[2] + dx, self.ghost[1] + dy)
+            p.setPen(QPen(QColor("#d0342c"), 1.5, Qt.DashLine))
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(QRectF(a, b))
+            p.drawLine(self.to_screen(*self._drag_from), self.to_screen(*self._cursor))
+        if self._grab is not None and self._cursor:
+            p.setPen(QPen(QColor("#d0342c"), 1.5, Qt.DashLine))
+            for j in self.links.get(self._grab, ()):
+                p.drawLine(self.to_screen(*self.handles[j]), self.to_screen(*self._cursor))
+        if len(self.handles):
+            ext = self.extent()
+            seen = np.flatnonzero((self.handles[:, 0] >= ext[0]) & (self.handles[:, 0] <= ext[2])
+                                  & (self.handles[:, 1] >= ext[1]) & (self.handles[:, 1] <= ext[3]))
+            for i in seen[:5000]:
+                q = self.to_screen(*self.handles[i])
+                p.setPen(QPen(QColor("#1c2430"), 1))
+                p.setBrush(QColor("#d0342c") if i == self._hover else QColor("#ffffff"))
+                p.drawRect(QRectF(q.x() - 3.5, q.y() - 3.5, 7, 7))
+        if self._snap:
+            p.setPen(QPen(QColor("#e000c0"), 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(self.to_screen(*self._snap), 7, 7)
 
     def resizeEvent(self, _):
         self.refresh(delay=True)
@@ -136,12 +207,22 @@ class MapCanvas(QWidget):
         elif e.button() == Qt.LeftButton and self.mode == "identify":
             self.identified.emit(*self.to_map(pos), 5 * self.res)
         elif e.button() == Qt.LeftButton and self.mode in ("measure", "area"):
-            if not self._line:
-                self._line = [self.to_map(pos)]
-            self._line.append(self.to_map(pos))
+            self._line = [*self._line[:-1], self.to_map(pos), self.to_map(pos)]
             self.measured.emit(self.measure_text())
+        elif e.button() == Qt.LeftButton and self.mode in ("draw", "split"):
+            xy = self.snapped(pos)
+            self._line = [*self._line[:-1], xy, xy]
+            if self.mode == "draw" and self.draw_kind == "Point":
+                self.finish()
+            self.update()
+        elif e.button() == Qt.LeftButton and self.mode == "vertex":
+            self._grab = self._near_handle(pos)
+            if self._grab is None:
+                self.vertexPicked.emit(*self.to_map(pos), 6 * self.res)
+        elif e.button() == Qt.LeftButton and self.mode == "move":
+            self._drag_from = self._cursor = self.snapped(pos)
         elif e.button() == Qt.RightButton:
-            self._line = []
+            self._line, self._snap = [], None
             self.update()
 
     def mouseMoveEvent(self, e):
@@ -154,9 +235,23 @@ class MapCanvas(QWidget):
         elif self._box:
             self._box.setBottomRight(pos.toPoint())
             self.update()
-        elif self._line:
+        elif self.mode in ("measure", "area") and self._line:
             self._line[-1] = self.to_map(pos)
             self.measured.emit(self.measure_text())
+            self.update()
+        elif self.mode in ("draw", "split"):
+            xy = self.snapped(pos)
+            if self._line:
+                self._line[-1] = xy
+            self.update()
+        elif self.mode == "vertex":
+            if self._grab is not None:
+                self._cursor = self.snapped(pos)
+            else:
+                self._hover = self._near_handle(pos)
+            self.update()
+        elif self._drag_from:
+            self._cursor = self.snapped(pos)
             self.update()
 
     def mouseReleaseEvent(self, e):
@@ -180,12 +275,28 @@ class MapCanvas(QWidget):
             else:
                 self.set_extent((*a, *b), 1.0)
             self.update()
+        elif self._grab is not None:
+            i, self._grab = self._grab, None
+            xy, self._cursor, self._snap = self._cursor, None, None
+            self._hover = i
+            if xy:
+                self.vertexMoved.emit(i, *xy)
+            self.update()
+        elif self._drag_from:
+            start, end = self._drag_from, self._cursor
+            self._drag_from = self._cursor = self._snap = None
+            if np.hypot(*np.subtract(end, start)) > 2 * self.res:
+                self.dragged.emit(start, end)
+            self.update()
 
     def mouseDoubleClickEvent(self, e):
-        if self.mode in ("measure", "area") and self._line:
-            self.measured.emit(self.measure_text())
-            self._line = []
-            self.update()
+        if e.button() != Qt.LeftButton:
+            return
+        if self.mode == "vertex":
+            if self._near_handle(e.position()) is None and len(self.handles):
+                self.vertexAdded.emit(*self.to_map(e.position()))
+        elif self._line:
+            self.finish()
 
     def leaveEvent(self, _):
         self.moved.emit(None)
@@ -201,8 +312,16 @@ class MapCanvas(QWidget):
         elif e.key() == Qt.Key_Minus:
             self.zoom(1.25)
         elif e.key() == Qt.Key_Escape:
-            self._line = []
+            self._line, self._snap = [], None
+            self._grab = self._drag_from = self._cursor = None
             self.update()
+        elif e.key() in (Qt.Key_Return, Qt.Key_Enter) and self._line:
+            self.finish()
+        elif e.key() == Qt.Key_Backspace and len(self._line) > 1:
+            self._line = [*self._line[:-2], self._line[-1]] if len(self._line) > 2 else []
+            self.update()
+        elif e.key() == Qt.Key_Delete and self.mode == "vertex" and self._hover is not None:
+            self.vertexDeleted.emit(self._hover)
         else:
             super().keyPressEvent(e)
 

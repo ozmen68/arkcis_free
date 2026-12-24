@@ -194,3 +194,82 @@ def test_measure(win):
     QTest.mouseClick(win.canvas, Qt.LeftButton, Qt.NoModifier, c)
     QTest.mouseClick(win.canvas, Qt.LeftButton, Qt.NoModifier, c + QPoint(100, 0))
     assert "Uzunluk: 100,0" in win.message.text()
+
+
+def test_editing_with_mouse(win, tmp_path, parcels, monkeypatch):
+    core.export(parcels, tmp_path / "p.gpkg", "parsel")
+    win.open_paths([str(tmp_path / "p.gpkg")])
+    wait(win)
+    layer = win.current()
+    c = win.canvas
+    at = lambda x, y: c.to_screen(x, y).toPoint()
+    left = (Qt.LeftButton, Qt.NoModifier)
+
+    # çizim: ilk nokta var olan köşeye yakalanır, Enter bitirir
+    win.modes["draw"].trigger()
+    assert c.draw_kind == "Polygon"
+    for x, y in ((500201, 4400001), (500300, 4400000), (500300, 4400080)):
+        QTest.mouseClick(c, *left, at(x, y))
+    QTest.keyClick(c, Qt.Key_Return)
+    assert win.errors == [] and len(layer.gdf) == 4
+    assert layer.gdf.geometry[3].exterior.coords[0] == (500200, 4400000)
+
+    # köşe taşıma, ekleme, silme
+    win.modes["vertex"].trigger()
+    QTest.mouseClick(c, *left, at(500550, 4400050))
+    assert win.target == (layer, 2) and len(c.handles) == 5
+    win.snap_on = False
+    QTest.mousePress(c, *left, at(500600, 4400100))
+    QTest.mouseMove(c, at(500640, 4400130))
+    c._cursor = (500640.0, 4400130.0)
+    QTest.mouseRelease(c, *left, at(500640, 4400130))
+    assert layer.gdf.geometry[2].bounds[2:] == (500640, 4400130)
+    c.vertexAdded.emit(500550.0, 4399990.0)
+    assert len(c.handles) == 6
+    c.vertexDeleted.emit(1)
+    assert len(c.handles) == 5 and win.errors == []
+
+    # taşıma, bölme, birleştirme, silme, geri alma
+    win.modes["move"].trigger()
+    assert c.ghost is not None
+    before = layer.gdf.geometry[2].bounds
+    c.dragged.emit((0, 0), (10, 0))
+    assert layer.gdf.geometry[2].bounds[0] == pytest.approx(before[0] + 10)
+    win.clear_selection()
+    win.modes["split"].trigger()
+    for x, y in ((500050, 4399980), (500050, 4400120)):
+        QTest.mouseClick(c, *left, at(x, y))
+    QTest.keyClick(c, Qt.Key_Return)
+    assert len(layer.gdf) == 5 and layer.selected.sum() == 2
+    win.merge_selection()
+    assert len(layer.gdf) == 4
+    win.delete_selection()
+    assert len(layer.gdf) == 3 and win.errors == []
+    for _ in range(20):
+        win._history("undo")
+    assert layer.gdf["ad"].tolist() == ["Işık", "İnci", "çam"]
+    assert layer.gdf.geometry[2].equals(parcels.geometry[2])
+    for _ in range(20):
+        win._history("redo")
+    assert len(layer.gdf) == 3
+
+    # kaynağa kayıt
+    monkeypatch.setattr(win, "confirm", lambda t: True)
+    win.save_source()
+    wait(win)
+    assert win.errors == [] and not layer.dirty
+    assert len(core.open_vector(tmp_path / "p.gpkg", "parsel").gdf) == 3
+    assert len(list(tmp_path.glob("p_yedek_*.gpkg"))) == 1
+
+
+def test_new_layer(win, monkeypatch):
+    monkeypatch.setattr(window.FormDialog, "exec", lambda self: QDialog.Accepted)
+    win.new_layer()
+    assert win.errors == [] and win.current().kind == "vector" and win.canvas.mode == "draw"
+    c = QPoint(200, 200)
+    for d in (QPoint(0, 0), QPoint(60, 0), QPoint(60, 60)):
+        QTest.mouseClick(win.canvas, Qt.LeftButton, Qt.NoModifier, c + d)
+    QTest.mouseDClick(win.canvas, Qt.LeftButton, Qt.NoModifier, c + QPoint(0, 60))
+    assert win.errors == [] and len(win.current().gdf) == 1
+    lon = win.current().gdf.to_crs(4326).geometry[0].centroid.x
+    assert 25 < lon < 45

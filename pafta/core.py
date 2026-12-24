@@ -20,7 +20,7 @@ PALETTE = ["#2a78b5", "#e07b39", "#3f9b62", "#b5485d", "#7a62b3", "#b59a2a",
            "#2f9c9c", "#8c5a3c", "#d060a0", "#5b6b7a", "#7fae2e", "#4650a8"]
 RASTER_EXT = {".tif", ".tiff", ".img", ".jp2", ".vrt", ".asc", ".dem", ".hgt", ".png", ".jpg", ".jpeg"}
 VECTOR_EXT = {".shp", ".gpkg", ".geojson", ".json", ".kml", ".dxf", ".gml", ".fgb", ".csv", ".gdb"}
-EXPORT_DRIVERS = {".gpkg": "GPKG", ".shp": "ESRI Shapefile", ".geojson": "GeoJSON",
+EXPORT_DRIVERS = {".gpkg": "GPKG", ".shp": "ESRI Shapefile", ".geojson": "GeoJSON", ".json": "GeoJSON",
                   ".gdb": "OpenFileGDB", ".csv": "CSV"}
 MAX_CATEGORIES = 30
 OTHER_COLOR = "#a0a0a0"
@@ -49,7 +49,7 @@ class Layer:
     _next = 0
     STYLE = ("name", "color", "width", "size", "opacity", "visible", "label_field", "cat_field", "cats")
 
-    def __init__(self, name, gdf=None, path=None, sublayer=None, raster=None):
+    def __init__(self, name, gdf=None, path=None, sublayer=None, raster=None, geom_type=None):
         self.name = name
         self.path = str(path) if path else None
         self.sublayer = sublayer
@@ -61,6 +61,9 @@ class Layer:
         self.cats: list = []
         self.dirty = path is None
         self.stretch = None
+        self.history = None
+        self.stamp = None  # kaynağın açıldığı andaki hali
+        self.geom_type = geom_type  # boş katmanda da türü bilmek için: Point, LineString, Polygon
         self.set_data(gdf)
 
     # --- veri -----------------------------------------------------------
@@ -69,11 +72,27 @@ class Layer:
         self.selected = np.zeros(0 if gdf is None else len(gdf), dtype=bool)
         self._cache = {}
 
+    def state(self):
+        return self.gdf, self.selected.copy(), self.dirty
+
+    def restore(self, gdf, selected, dirty):
+        self.gdf, self.selected, self._cache = gdf, selected.copy(), {}
+        self.dirty = True
+
+    def edit(self, gdf, selected=None):
+        """Geri alınabilir değişiklik."""
+        if self.history is not None:
+            self.history.push(self)
+        self.gdf = gdf.reset_index(drop=True)
+        self.selected = np.zeros(len(gdf), bool) if selected is None else np.asarray(selected, bool).copy()
+        self._cache = {}
+        self.dirty = True
+
     @property
     def kind(self):
         if self.raster:
             return "raster"
-        return "vector" if self.gdf.geometry.notna().any() else "table"
+        return "vector" if self.geom_type or self.gdf.geometry.notna().any() else "table"
 
     @property
     def crs(self):
@@ -91,6 +110,8 @@ class Layer:
             return {"raster": "Raster", "table": "Tablo"}[self.kind]
         kinds = {t.replace("Multi", "") for t in self.gdf.geom_type.dropna().unique()}
         names = {"Point": "Nokta", "LineString": "Çizgi", "Polygon": "Alan"}
+        if not kinds and self.geom_type:
+            kinds = {self.geom_type}
         return names.get(next(iter(kinds)), "Karışık") if len(kinds) == 1 else "Karışık"
 
     def geoms(self, crs):
@@ -164,8 +185,6 @@ class Layer:
         try:
             if text == "":
                 value = None
-                if pd.api.types.is_bool_dtype(col.dtype) or pd.api.types.is_integer_dtype(col.dtype):
-                    raise ValueError
             elif pd.api.types.is_bool_dtype(col.dtype):
                 value = {"evet": True, "true": True, "1": True, "hayır": False, "false": False, "0": False}[text.lower()]
             elif pd.api.types.is_integer_dtype(col.dtype):
@@ -176,10 +195,15 @@ class Layer:
                 value = pd.Timestamp(text)
             else:
                 value = text
-            self.gdf.loc[row, field] = value
+            new = self.gdf.copy(deep=False)
+            if value is None and isinstance(col.dtype, np.dtype) and col.dtype.kind in "iub":
+                new[field] = col.astype("boolean" if col.dtype.kind == "b" else "Int64")
+            new.loc[row, field] = value
         except (ValueError, KeyError, TypeError) as exc:
             raise PaftaError(f"“{text}” değeri {field} alanının türüne uymuyor.") from exc
-        self.dirty = True
+        cache = self._cache
+        self.edit(new, self.selected)
+        self._cache = cache  # geometri değişmedi
 
     def subset(self):
         """Seçim varsa yalnızca seçili nesneler, yoksa tümü."""
@@ -224,13 +248,36 @@ def open_vector(path, sublayer=None) -> Layer:
         enc = _shp_encoding(path)
         if enc:
             opts["encoding"] = enc
+        stamp = source_stamp(path)
         data = pyogrio.read_dataframe(path, **opts)
+        info = pyogrio.read_info(path, **opts)
+        for field, kind in zip(info["fields"], info["dtypes"]):
+            # boş değer içeren tamsayılar ondalığa dönüşmesin
+            if field in data and data[field].dtype.kind == "f" and str(kind).startswith(("int", "bool")):
+                data[field] = data[field].astype("boolean" if str(kind) == "bool" else "Int64")
     except Exception as exc:
         raise PaftaError(f"Veri okunamadı: {Path(path).name}\n{exc}") from exc
     if not isinstance(data, gpd.GeoDataFrame):
         data = _points_from_table(data)
     name = sublayer if sublayer and Path(path).suffix.lower() in (".gdb", ".gpkg", ".kml", ".dxf") else Path(path).stem
-    return Layer(name, data, path=path, sublayer=sublayer)
+    base = str(info["geometry_type"] or "").replace("Multi", "").replace("2.5D ", "").split(" ")[0]
+    layer = Layer(name, data, path=path, sublayer=sublayer,
+                  geom_type=base if base in ("Point", "LineString", "Polygon") else None)
+    layer.stamp = stamp
+    return layer
+
+
+def source_stamp(path):
+    """Kaynağın değişip değişmediğini anlamak için son yazma zamanı ve boyut."""
+    path = Path(path)
+    if path.is_dir():
+        files = [f for f in path.iterdir() if f.suffix.lower() != ".lock"]
+    elif path.suffix.lower() == ".shp":
+        files = [f for e in (".shp", ".dbf", ".DBF") if (f := path.with_suffix(e)).exists()]
+    else:
+        files = [path]
+    stats = sorted({(f.name.lower(), f.stat().st_mtime_ns, f.stat().st_size) for f in files})
+    return tuple(stats)
 
 
 def _points_from_table(df):
@@ -256,39 +303,49 @@ def open_raster(path) -> Layer:
     return Layer(Path(path).stem, path=path, raster=str(path))
 
 
-def _writable(gdf):
+def _writable(gdf, ext):
     out = gdf.copy()
     geo = out.geometry.name
-    rename = {c: f"{c}_1" for c in out.columns if c != geo and str(c).lower() in ("fid", "objectid", "ogc_fid")}
+    reserved = {".gpkg": ("fid", "ogc_fid"), ".gdb": ("fid", "objectid", "shape")}.get(ext, ())
+    rename = {c: f"{c}_1" for c in out.columns if c != geo and str(c).lower() in reserved}
     return out.rename(columns=rename)
 
 
-def export(gdf, path, layer_name=None):
-    """Yeni dosyaya yazar. Var olan bir katmanın üzerine asla yazmaz."""
+def export(gdf, path, layer_name=None, geom_type=None, replace=False, multi=False):
+    """Yeni dosyaya yazar. `replace` verilmedikçe var olan bir katmanın üzerine yazmaz."""
     path = Path(path)
     ext = path.suffix.lower()
     if ext not in EXPORT_DRIVERS:
         raise PaftaError(f"Desteklenmeyen çıktı türü: {ext or path.name}")
-    layer_name = re.sub(r"\W+", "_", layer_name or path.stem).strip("_") or "katman"
-    if path.exists():
+    if not replace:
+        layer_name = re.sub(r"\W+", "_", layer_name or path.stem).strip("_") or "katman"
+    if path.exists() and not replace:
         if ext not in (".gdb", ".gpkg"):
             raise PaftaError(f"{path.name} zaten var. Başka bir ad seç.")
         if layer_name.lower() in {n.lower() for n, _ in list_sublayers(path)}:
             raise PaftaError(f"{path.name} içinde “{layer_name}” katmanı zaten var. Başka bir ad seç.")
-    data = _writable(gdf)
+    data = _writable(gdf, ext)
+    opts = {"driver": EXPORT_DRIVERS[ext]}
     if ext == ".gdb":  # 64 bit tamsayı eski ArcGIS sürümlerinde yok; sığıyorsa 32 bit yaz
         for c in data.columns:
-            if data[c].dtype == "int64" and (data.empty or data[c].abs().max() < 2**31):
-                data[c] = data[c].astype("int32")
-    opts = {"driver": EXPORT_DRIVERS[ext]}
+            if str(data[c].dtype).lower() == "int64" and not (data[c].dropna().abs() >= 2**31).any():
+                data[c] = data[c].astype("int32" if data[c].dtype == "int64" else "Int32")
+        auto = [c for c in data.columns if str(c).lower() in ("shape_length", "shape_area")]
+        if auto:  # veritabanı bu alanları kendisi hesaplar
+            data = data.drop(columns=auto)
+            opts["CREATE_SHAPE_AREA_AND_LENGTH_FIELDS"] = "YES"
     if ext in (".gdb", ".gpkg"):
         opts["layer"] = layer_name
     if ext == ".shp":
         opts["encoding"] = "UTF-8"
-    if ext == ".geojson" and data.crs and data.crs.to_epsg() != 4326:
+    if ext in (".geojson", ".json") and data.crs and data.crs.to_epsg() != 4326:
         data = data.to_crs(4326)
-    if data.geometry.isna().all() or ext == ".csv":
+    if ext == ".csv" or (geom_type is None and data.geometry.isna().all()):
         data = pd.DataFrame(data.drop(columns=data.geometry.name))
+    elif data.geometry.isna().all():
+        opts["geometry_type"] = ("Multi" if multi else "") + geom_type
+    elif multi:
+        opts["promote_to_multi"] = True
     try:
         pyogrio.write_dataframe(data, path, **opts)
     except Exception as exc:
@@ -465,7 +522,7 @@ def save_project(path, layers, crs, extent):
         os.unlink(tmp)
         try:
             for i, layer in enumerate(memory):
-                stored[id(layer)] = export(layer.gdf, tmp, f"k{i}_{layer.name}")
+                stored[id(layer)] = export(layer.gdf, tmp, f"k{i}_{layer.name}", geom_type=layer.geom_type)
             os.replace(tmp, data_path)
         finally:
             Path(tmp).unlink(missing_ok=True)

@@ -2,6 +2,7 @@
 import math
 
 import numpy as np
+import pandas as pd
 import rasterio
 import shapely
 import shiboken6
@@ -114,7 +115,7 @@ def _labels(p, layer, arr, rows, ext, scr, k):
     for i in rows:
         if drawn >= MAX_LABELS or len(used) > 4000:
             break
-        if values[i] is None or values[i] != values[i]:
+        if not format_value(values[i]):
             continue
         g = shapely.intersection(arr[i], view) if shapely.is_valid(arr[i]) else arr[i]
         if g.is_empty:
@@ -137,7 +138,7 @@ def _labels(p, layer, arr, rows, ext, scr, k):
 
 
 def format_value(v):
-    if v is None or v != v:
+    if v is None or v is pd.NA or v is pd.NaT or v != v:
         return ""
     if isinstance(v, (bool, np.bool_)):
         return "Evet" if v else "Hayır"

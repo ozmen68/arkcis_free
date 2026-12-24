@@ -4,15 +4,21 @@ Windows için bağımsız, Türkçe masaüstü CBS uygulaması. ArcGIS Pro gerek
 
 Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarımı içermez.
 
-## Sürüm 0.1
+## Sürüm 0.2
 
 - **Veri:** `.gdb`, Shapefile, GeoPackage, GeoJSON, KML, DXF, GML, CSV ve GeoTIFF açar. `.gdb`, Shapefile, GeoPackage, GeoJSON ve CSV olarak kaydeder.
 - **Harita:** gezinme, ölçek, koordinat dönüşümü, renklendirme, etiket, uzunluk ve alan ölçümü.
 - **Tablo:** sıralama, seçim, hücre düzenleme, özniteliğe ve konuma göre seçim.
+- **Çizim ve düzenleme:** yeni katman, nokta/çizgi/alan çizimi, köşe düzenleme, taşıma, bölme, birleştirme, silme, yakalama, geri al ve yinele.
+- **Alanlar:** alan ekleme ve silme, ifadeyle alan hesaplama, ortak alanla tablo birleştirme.
 - **Analiz:** tampon, kes, kesişim, birleşim, fark, kaynaştır, konuma göre birleştir ve diğerleri (11 araç).
 - **Çıktı:** başlık, lejant, kuzey oku ve ölçekle PDF ya da PNG.
 
-Düzenlemeler kaynak dosyaya yazılmaz. Projeyle birlikte `<proje>_veri.gpkg` dosyasında saklanır; "Dışa aktar" ile yeni dosyaya yazılır.
+### Düzenlemeler nereye kaydedilir?
+
+- **Projeyi kaydet:** değişiklikler `<proje>_veri.gpkg` dosyasına yazılır, kaynak dosya değişmez.
+- **Değişiklikleri kaynağa kaydet:** `.gdb`, GeoPackage, Shapefile ve GeoJSON için kaynağı günceller. Önce tarihli bir yedek alır ve yazılanı doğrular.
+- Değer listesi, alt tür, ilişki, topoloji, GlobalID, eğri ya da M değeri içeren katmanlar kaynağa yazılmaz, çünkü bu bilgiler kaybolurdu. Bunlar için "Dışa aktar" kullanılır.
 
 Sonraki adımlar: [docs/PLAN.md](docs/PLAN.md)
 
@@ -32,6 +38,7 @@ Testler: `pip install pytest`, ardından `python -m pytest`.
 ## Kod düzeni
 
 - `pafta/core.py`: veri, analiz, proje dosyası (arayüzden bağımsız)
+- `pafta/edit.py`: geometri düzenleme, geri alma, alan hesaplama, kaynağa kayıt
 - `pafta/render.py`: harita ve sayfa çizimi
 - `pafta/widgets.py`: tuval, tablo, pencereler
 - `pafta/window.py`: ana pencere ve araç listesi

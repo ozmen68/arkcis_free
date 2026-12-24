@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QF
                                QTextBrowser)
 from html import escape
 
-from . import __version__, core, render
+from . import __version__, core, edit, render
 from .widgets import AttributeTable, FormDialog, MapCanvas, StyleDialog
 
 STYLE = """
@@ -53,6 +53,9 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.layers, self.crs = [], None
         self.project_path, self.modified, self._job = None, False, None
+        self.history = edit.History()
+        self.target = None  # köşeleri düzenlenen (katman, satır)
+        self.snap_on = True
         self.resize(1320, 820)
         self.setAcceptDrops(True)
         self.setStyleSheet(STYLE)
@@ -66,6 +69,13 @@ class MainWindow(QMainWindow):
         self.canvas.measured.connect(self.message.setText)
         self.canvas.failed.connect(lambda t: self.message.setText(f"Çizim hatası: {t}"))
         self.canvas.viewChanged.connect(self._show_scale)
+        self.canvas.snapper = self._snap
+        self.canvas.drawn.connect(self.finish_drawing)
+        self.canvas.vertexPicked.connect(self.pick_vertices)
+        self.canvas.vertexMoved.connect(lambda i, x, y: self._vertex(lambda g, q: edit.move_vertex(g, i, *q), (x, y)))
+        self.canvas.vertexAdded.connect(lambda x, y: self._vertex(lambda g, q: edit.insert_vertex(g, *q), (x, y)))
+        self.canvas.vertexDeleted.connect(lambda i: self._vertex(lambda g, q: edit.delete_vertex(g, i), (0, 0), False))
+        self.canvas.dragged.connect(self.move_selection)
         self.sync()
 
     # --- kurulum
@@ -138,7 +148,26 @@ class MainWindow(QMainWindow):
             not self.docks["Öznitelik tablosu"].isVisible()), "F6")
         act(m, "Koordinat sistemini tanımla…", self.define_crs)
         act(m, "Dışa aktar…", self.export_layer)
+        act(m, "Değişiklikleri kaynağa kaydet…", self.save_source)
         act(m, "Kaldır", self.remove_layer)
+
+        m = self.menuBar().addMenu("Düzenle")
+        undo = act(m, "Geri al", lambda: self._history("undo"), "Ctrl+Z")
+        redo = act(m, "Yinele", lambda: self._history("redo"), "Ctrl+Y")
+        m.addSeparator()
+        fresh = act(m, "Yeni katman…", self.new_layer)
+        merge = act(m, "Seçilenleri birleştir", self.merge_selection)
+        delete = act(m, "Seçilenleri sil", self.delete_selection, "Ctrl+Delete")
+        m.addSeparator()
+        act(m, "Alan ekle…", self.add_field)
+        act(m, "Alan sil…", self.delete_field)
+        act(m, "Alan hesapla…", self.calculate_field)
+        act(m, "Tablo birleştir…", self.join_table)
+        m.addSeparator()
+        snap = QAction("Yakalama", self, checkable=True, checked=True)
+        snap.setToolTip("Çizerken yakındaki köşe ve kenarlara tutun")
+        snap.toggled.connect(lambda on: setattr(self, "snap_on", on))
+        m.addAction(snap)
 
         m = self.menuBar().addMenu("Seçim")
         act(m, "Özniteliğe göre seç…", self.select_attribute, "Ctrl+F")
@@ -184,6 +213,279 @@ class MainWindow(QMainWindow):
         for a, text in ((full, "Tümünü göster"), (tab, "Tablo"), (out, "Çıktı al")):
             a.setIconText(text)
             bar.addAction(a)
+
+        self.addToolBarBreak()
+        bar = self.addToolBar("Düzenleme")
+        bar.setObjectName("edit")
+        bar.setMovable(False)
+        for a, text in ((undo, "Geri al"), (redo, "Yinele"), (fresh, "Yeni katman")):
+            a.setIconText(text)
+            bar.addAction(a)
+        bar.addSeparator()
+        for mode, text, tip in (
+                ("draw", "Çiz", "Tıklayarak çiz. Çift tık ya da Enter bitirir, Backspace son noktayı siler, Esc vazgeçer"),
+                ("vertex", "Köşe düzenle", "Bir nesneye tıkla, köşeyi sürükle. Kenara çift tık köşe ekler, Delete siler"),
+                ("move", "Taşı", "Seçili nesneleri sürükle"),
+                ("split", "Böl", "Nesneyi boydan boya geçen bir çizgi çiz, çift tıklayarak bitir")):
+            a = QAction(text, self, checkable=True)
+            a.setToolTip(tip)
+            a.triggered.connect(lambda _, x=mode, t=tip: self.start_edit(x, t))
+            group.addAction(a)
+            bar.addAction(a)
+            self.modes[mode] = a
+        bar.addSeparator()
+        for a, text in ((merge, "Birleştir"), (delete, "Sil"), (snap, "Yakalama")):
+            a.setIconText(text)
+            bar.addAction(a)
+
+    # --- düzenleme
+    def _snap(self, x, y, tol):
+        return edit.snap(self.layers, self.crs, x, y, tol) if self.snap_on else None
+
+    def _try(self, fn, *args):
+        """Düzenlemeyi çalıştırır; hata iletisini gösterir. Başarılıysa (True, sonuç) döner."""
+        if self._job:
+            self.error("Bir işlem sürüyor. Bitince düzenleyebilirsin.")
+            return False, None
+        try:
+            return True, fn(*args)
+        except core.PaftaError as exc:
+            self.error(str(exc))
+        except Exception as exc:
+            self.error(f"Beklenmeyen hata: {type(exc).__name__}: {exc}")
+        return False, None
+
+    def _edited(self, text=""):
+        self.touch()
+        self.table.set_layer(self.current())
+        self._show_handles()
+        self.canvas.refresh()
+        if text:
+            self.message.setText(text)
+
+    def start_edit(self, mode, tip):
+        layer = self.current()
+        if layer is None or layer.kind != "vector":
+            self.modes["pan"].setChecked(True)
+            self.canvas.set_mode("pan")
+            return self.error("Önce Katmanlar listesinden bir vektör katman seç ya da Yeni katman oluştur.")
+        if mode == "draw":
+            kind = {"Nokta": "Point", "Çizgi": "LineString", "Alan": "Polygon"}.get(layer.geometry_name())
+            if kind is None:
+                self.modes["pan"].setChecked(True)
+                self.canvas.set_mode("pan")
+                return self.error("Bu katmanda farklı türde nesneler var. Çizim için yeni bir katman oluştur.")
+            self.canvas.draw_kind = kind
+        self.target = None
+        self.canvas.set_mode(mode)
+        self._show_handles()
+        self.message.setText(tip)
+        return None
+
+    def finish_drawing(self, mode, points):
+        layer = self.need()
+        if layer is None:
+            return
+
+        def work():
+            pts = edit.to_layer(points, self.crs, layer.crs)
+            if mode == "split":
+                n, total = edit.split_features(layer, edit.make_geometry("LineString", pts))
+                return f"{n} nesne {total} parçaya bölündü"
+            edit.add_features(layer, [edit.make_geometry(self.canvas.draw_kind, pts)])
+            return "Nesne eklendi. Özniteliklerini tablodan doldurabilirsin"
+        ok, text = self._try(work)
+        if ok:
+            self._edited(text)
+
+    def pick_vertices(self, x, y, tol):
+        layer = self.current()
+        if layer is None or layer.kind != "vector":
+            return
+        arr, tree, _ = layer.geoms(self.crs)
+        hits = tree.query(shapely.box(x - tol, y - tol, x + tol, y + tol), predicate="intersects")
+        self.target = (layer, int(max(hits))) if len(hits) else None
+        layer.selected[:] = False
+        if self.target:
+            layer.selected[self.target[1]] = True
+        self.table.sync()
+        self._show_handles()
+        self.canvas.refresh()
+
+    def _show_handles(self):
+        self.canvas.ghost = None
+        layer = self.current()
+        if self.canvas.mode == "move" and layer is not None and layer.kind == "vector" and layer.selected.any():
+            b = layer.geoms(self.crs)[2][layer.selected]
+            if not np.isnan(b).all():
+                self.canvas.ghost = (*np.nanmin(b[:, :2], axis=0), *np.nanmax(b[:, 2:], axis=0))
+        if self.canvas.mode != "vertex" or not self.target:
+            return self.canvas.set_handles(None)
+        layer, row = self.target
+        if layer is not self.current() or row >= len(layer.gdf) or layer.geoms(self.crs)[0][row] is None:
+            self.target = None
+            return self.canvas.set_handles(None)
+        geom = layer.geoms(self.crs)[0][row]
+        links = {}
+        for start, n, closed in edit.chains(geom):
+            for j in range(n):
+                if closed:
+                    links[start + j] = (start + (j - 1) % (n - 1), start + (j + 1) % (n - 1))
+                else:
+                    links[start + j] = tuple(start + q for q in (j - 1, j + 1) if 0 <= q < n)
+        return self.canvas.set_handles(shapely.get_coordinates(geom), links)
+
+    def _vertex(self, fn, xy, convert=True):
+        if not self.target:
+            return
+        layer, row = self.target
+
+        def work():
+            q = edit.to_layer([xy], self.crs, layer.crs)[0] if convert else xy
+            geom = fn(layer.gdf.geometry.iat[row], q)
+            edit.set_geometries(layer, [row], [geom])
+            return geom
+        ok, geom = self._try(work)
+        if ok:
+            self._edited("Köşe düzenlendi" if geom.is_valid else "Uyarı: nesne artık kendini kesiyor. Geri al ile düzeltebilirsin")
+        else:
+            self._show_handles()
+
+    def move_selection(self, start, end):
+        layer = self.need()
+        if layer and self._try(edit.move_selected, layer, start, end, self.crs)[0]:
+            self._edited("Seçili nesneler taşındı")
+
+    def merge_selection(self):
+        layer = self.need()
+        if layer:
+            ok, n = self._try(edit.merge_selected, layer)
+            if ok:
+                self._edited(f"{n} nesne birleştirildi; ilk nesnenin öznitelikleri korundu")
+
+    def delete_selection(self):
+        layer = self.need()
+        if layer:
+            ok, n = self._try(edit.delete_selected, layer)
+            if ok:
+                self._edited(f"{n} kayıt silindi. Geri al ile döndürebilirsin")
+
+    def _history(self, which):
+        layer = None if self._job else getattr(self.history, which)()
+        if layer is None:
+            return self.message.setText("Geri alınacak işlem yok" if which == "undo" else "Yinelenecek işlem yok")
+        if layer in self.layers and layer is not self.current():
+            self.list.setCurrentRow(self.layers.index(layer))
+        return self._edited("Geri alındı" if which == "undo" else "Yinelendi")
+
+    def new_layer(self):
+        dlg = FormDialog(self, "Yeni katman", [
+            ("name", "Ad", "text", "Yeni katman"),
+            ("kind", "Tür", "choice", [("Alan", "Polygon"), ("Çizgi", "LineString"), ("Nokta", "Point")]),
+            ("crs", "EPSG kodu", "text", (self.crs.to_epsg() if self.crs else None) or 5254),
+            ("fields", "Alanlar", "text", "ad:metin")],
+            "Alanları virgülle ayır. Türler: metin, tamsayı, ondalık, tarih. Örnek: ad:metin, kat:tamsayı", "Oluştur")
+        if dlg.exec() != QDialog.Accepted:
+            return
+        v = dlg.values()
+
+        def work():
+            fields = []
+            for part in filter(None, (p.strip() for p in v["fields"].split(","))):
+                field, _, kind = part.partition(":")
+                kind = kind.strip().lower() or "metin"
+                if kind not in edit.FIELD_TYPES:
+                    raise core.PaftaError(f"Bilinmeyen alan türü: {kind}")
+                fields.append((field.strip(), kind))
+            return edit.new_layer(v["name"].strip() or "Yeni katman", v["kind"], core.parse_crs(v["crs"]), fields)
+        ok, layer = self._try(work)
+        if ok:
+            empty = all(l.extent(self.crs) is None for l in self.layers)
+            self.add_layers([layer])
+            if empty:  # başlangıç görünümü: sistemin kullanım alanının ortası
+                area = layer.crs.area_of_use
+                if area:
+                    mid = edit.to_layer([((area.west + area.east) / 2, (area.south + area.north) / 2)],
+                                        core.parse_crs(4326), self.crs)[0]
+                    self.canvas.centre = tuple(mid)
+                    self.canvas.set_scale(100000)
+            self.modes["draw"].trigger()
+
+    def add_field(self):
+        layer = self.need()
+        if layer is None:
+            return
+        dlg = FormDialog(self, "Alan ekle", [("name", "Ad", "text", ""),
+                                             ("kind", "Tür", "choice", [(k, k) for k in edit.FIELD_TYPES])], ok="Ekle")
+        if dlg.exec() == QDialog.Accepted:
+            v = dlg.values()
+            if self._try(edit.add_field, layer, v["name"], v["kind"])[0]:
+                self._edited(f"{v['name']} alanı eklendi")
+
+    def delete_field(self):
+        layer = self.need()
+        if layer is None or not layer.fields:
+            return
+        dlg = FormDialog(self, "Alan sil", [("name", "Alan", "choice", [(str(f), f) for f in layer.fields])], ok="Sil")
+        if dlg.exec() == QDialog.Accepted and self._try(edit.delete_field, layer, dlg.values()["name"])[0]:
+            self._edited("Alan silindi. Geri al ile döndürebilirsin")
+
+    def calculate_field(self):
+        layer = self.need()
+        if layer is None or not layer.fields:
+            return
+        dlg = FormDialog(self, "Alan hesapla", [
+            ("field", "Doldurulacak alan", "choice", [(str(f), f) for f in layer.fields]),
+            ("text", "İfade", "text", "")],
+            edit.HELP + "\nSeçim varsa yalnızca seçili satırlar değişir.", "Hesapla")
+        if dlg.exec() == QDialog.Accepted:
+            v = dlg.values()
+            ok, n = self._try(edit.calculate, layer, v["field"], v["text"])
+            if ok:
+                self._edited(f"{n} kayıt hesaplandı")
+
+    def join_table(self):
+        layer = self.need()
+        others = [(l.name, l) for l in self.layers if l.gdf is not None and l is not layer and l.fields]
+        if layer is None:
+            return
+        if not others or not layer.fields:
+            return self.error("Birleştirmek için ikinci bir tablo ya da katman aç.")
+        dlg = FormDialog(self, "Tablo birleştir", [
+            ("key", f"{layer.name} anahtarı", "choice", [(str(f), f) for f in layer.fields]),
+            ("other", "Diğer tablo", "choice", others),
+            ("okey", "Diğer tablonun anahtarı", "choice", [(str(f), f) for f in others[0][1].fields])],
+            "Anahtarı eşleşen kayıtların alanları bu katmana eklenir.", "Birleştir")
+
+        def refill():
+            w = dlg.widgets["okey"]
+            w.clear()
+            for f in dlg.widgets["other"].currentData().fields:
+                w.addItem(str(f), f)
+        dlg.widgets["other"].currentIndexChanged.connect(refill)
+        if dlg.exec() == QDialog.Accepted:
+            v = dlg.values()
+            ok, res = self._try(edit.join_table, layer, v["other"], v["key"], v["okey"])
+            if ok:
+                note = f". Yinelenen {res[1]} anahtarın ilk kaydı kullanıldı" if res[1] else ""
+                self._edited(f"{res[0]} / {len(layer.gdf)} kayıt eşleşti{note}")
+
+    def confirm(self, text):
+        return QMessageBox.question(self, "Pafta", text) == QMessageBox.Yes
+
+    def save_source(self):
+        layer = self.need()
+        if layer is None:
+            return
+        if not self._try(edit.check_saveable, layer)[0]:
+            return
+        if not self.confirm(
+                f"“{layer.name}” katmanındaki değişiklikler şu dosyaya yazılsın mı?\n{layer.path}\n\n"
+                "Önce dosyanın tarihli bir yedeği alınır. Kayıt numaraları (OBJECTID, FID) yeniden verilebilir; "
+                "alan takma adları ve öznitelik dizinleri kaybolabilir."):
+            return
+        self.run("Kaynağa kaydediliyor…", lambda: edit.save_to_source(layer), lambda backup: (
+            self.sync(), self.message.setText(f"Kaydedildi. Yedek: {backup.name}")))
 
     # --- yardımcılar
     def error(self, text):
@@ -290,6 +592,13 @@ class MainWindow(QMainWindow):
 
     def _current_changed(self, *_):
         self.table.set_layer(self.current())
+        layer = self.current()
+        if self.canvas.mode in ("draw", "split") and (layer is None or layer.kind != "vector" or (
+                self.canvas.mode == "draw" and self.canvas.draw_kind != {
+                    "Nokta": "Point", "Çizgi": "LineString", "Alan": "Polygon"}.get(layer.geometry_name()))):
+            self.modes["pan"].setChecked(True)
+            self.canvas.set_mode("pan")
+        self._show_handles()
 
     def _item_changed(self, item):
         layer = self.layers[self.list.row(item)]
@@ -317,6 +626,7 @@ class MainWindow(QMainWindow):
         for layer in layers:
             if self.crs is None and layer.kind != "table":
                 self.crs = layer.crs
+            layer.history = self.history
             self.layers.insert(0, layer)
         self.touch()
         self.sync(0)
@@ -435,6 +745,7 @@ class MainWindow(QMainWindow):
                 self, "Pafta", f"“{layer.name}” katmanındaki veri başka bir dosyada yok. Yine de kaldırılsın mı?") != QMessageBox.Yes:
             return
         self.layers.remove(layer)
+        self.history.drop(layer)
         self.touch()
         self.sync()
 
@@ -451,8 +762,7 @@ class MainWindow(QMainWindow):
             crs = core.parse_crs(text)
         except core.PaftaError as exc:
             return self.error(str(exc))
-        layer.set_data(layer.gdf.set_crs(crs, allow_override=True))
-        layer.dirty = True
+        layer.edit(layer.gdf.set_crs(crs, allow_override=True), layer.selected)
         if self.crs is None:
             self.crs = crs
         self.touch()
@@ -484,11 +794,12 @@ class MainWindow(QMainWindow):
         if Path(path).suffix.lower() not in core.EXPORT_DRIVERS:
             path += chosen.split("*")[1].rstrip(")")
         data = layer.subset().copy()
-        self.run("Kaydediliyor…", lambda: core.export(data, path, layer.name if path.endswith((".gdb", ".gpkg")) else None),
+        self.run("Kaydediliyor…", lambda: core.export(data, path, layer.name if path.endswith((".gdb", ".gpkg")) else None, layer.geom_type),
                  lambda _: self.message.setText(f"{len(data)} kayıt kaydedildi: {path}"))
 
     # --- seçim
     def _selection_changed(self):
+        self._show_handles()
         self.canvas.refresh()
 
     def _set_selection(self, fn):
@@ -499,6 +810,7 @@ class MainWindow(QMainWindow):
             except core.PaftaError as exc:
                 return self.error(str(exc))
             self.table.sync()
+            self._show_handles()
             self.canvas.refresh()
             self.message.setText(f"{int(layer.selected.sum())} nesne seçildi")
 
@@ -691,6 +1003,7 @@ class MainWindow(QMainWindow):
     def new_project(self):
         if self.ok_to_discard():
             self.layers, self.crs, self.project_path, self.modified = [], None, None, False
+            self.history.drop()
             self.sync()
 
     def open_project(self, path=None):
@@ -703,6 +1016,9 @@ class MainWindow(QMainWindow):
 
         def show(result):
             self.layers, self.crs, ext, missing = result
+            self.history.drop()
+            for layer in self.layers:
+                layer.history = self.history
             self.project_path, self.modified = str(path), False
             self.sync(0)
             self.canvas.set_extent(ext, 1.0) if ext else self.zoom_all()
