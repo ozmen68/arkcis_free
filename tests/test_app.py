@@ -99,7 +99,7 @@ def test_csv_points(tmp_path):
 def wait(win):
     loop = QEventLoop()
     t = QTimer(interval=20)
-    t.timeout.connect(lambda: win._job is None and loop.quit())
+    t.timeout.connect(lambda: win._job is None and not win.canvas.busy and loop.quit())
     t.start()
     QTimer.singleShot(20000, loop.quit)
     loop.exec()
@@ -136,6 +136,7 @@ def test_window_flow(win, tmp_path, parcels, zone, monkeypatch):
     errs = []
     win.canvas.failed.connect(errs.append)
     win.canvas.redraw()
+    wait(win)
     assert errs == []
     row = next(i for i, l in enumerate(win.layers) if l.name == "parsel")
     win.list.setCurrentRow(row)

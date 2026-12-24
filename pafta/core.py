@@ -1,6 +1,7 @@
 """Veri katmanları, analiz araçları ve proje dosyası. Arayüzden bağımsızdır."""
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -16,6 +17,8 @@ import shapely
 from pyproj import CRS, Geod
 from rasterio.enums import Resampling
 
+from . import symbology
+
 PALETTE = ["#2a78b5", "#e07b39", "#3f9b62", "#b5485d", "#7a62b3", "#b59a2a",
            "#2f9c9c", "#8c5a3c", "#d060a0", "#5b6b7a", "#7fae2e", "#4650a8"]
 RASTER_EXT = {".tif", ".tiff", ".img", ".jp2", ".vrt", ".asc", ".dem", ".hgt", ".png", ".jpg", ".jpeg"}
@@ -24,6 +27,7 @@ EXPORT_DRIVERS = {".gpkg": "GPKG", ".shp": "ESRI Shapefile", ".geojson": "GeoJSO
                   ".gdb": "OpenFileGDB", ".csv": "CSV"}
 MAX_CATEGORIES = 30
 OTHER_COLOR = "#a0a0a0"
+DEFAULT_VIEW = (25.5, 35.6, 45.0, 42.3)  # Türkiye; dünya ölçekli çevrimiçi katmanların ilk görünümü
 
 
 class PaftaError(Exception):
@@ -47,9 +51,12 @@ def crs_label(crs) -> str:
 
 class Layer:
     _next = 0
-    STYLE = ("name", "color", "width", "size", "opacity", "visible", "label_field", "cat_field", "cats")
+    STYLE = ("name", "color", "width", "size", "opacity", "visible", "label_field", "cat_field", "cats", "grad",
+             "fill", "pattern", "line_style", "marker", "label_expr", "label_size", "label_color",
+             "min_scale", "max_scale", "raster_ramp", "raster_reverse", "attribution", "stretch")
 
-    def __init__(self, name, gdf=None, path=None, sublayer=None, raster=None, geom_type=None):
+    def __init__(self, name, gdf=None, path=None, sublayer=None, raster=None, geom_type=None,
+                 online=False, attribution=""):
         self.name = name
         self.path = str(path) if path else None
         self.sublayer = sublayer
@@ -59,7 +66,13 @@ class Layer:
         self.width, self.size, self.opacity, self.visible = 1.0, 7.0, 1.0, True
         self.label_field = self.cat_field = None
         self.cats: list = []
-        self.dirty = path is None
+        self.grad = None          # dereceli gösterim: field, kind, method, n, ramp, reverse, edges, colors, sizes
+        self.fill, self.pattern, self.line_style, self.marker = 0.55, "dolu", "düz", "daire"
+        self.label_expr, self.label_size, self.label_color = "", 12, "#1c2430"
+        self.min_scale = self.max_scale = 0  # paydalar; 0 sınırsız. min: en uzak, max: en yakın
+        self.raster_ramp, self.raster_reverse = "Gri", False
+        self.online, self.attribution = online, attribution
+        self.dirty = path is None and not online
         self.stretch = None
         self.history = None
         self.stamp = None  # kaynağın açıldığı andaki hali
@@ -96,6 +109,8 @@ class Layer:
 
     @property
     def crs(self):
+        if self.online:
+            return CRS.from_epsg(3857)
         if self.raster:
             with rasterio.open(self.raster) as src:
                 return CRS.from_user_input(src.crs) if src.crs else None
@@ -117,21 +132,34 @@ class Layer:
     def geoms(self, crs):
         """Harita koordinat sistemindeki geometriler ve uzamsal dizin."""
         key = crs.to_wkt() if crs else None
-        if key not in self._cache:
-            geo = self.gdf.geometry
-            if crs and geo.crs and geo.crs != crs:
-                geo = geo.to_crs(crs)
-            arr = shapely.force_2d(geo.to_numpy(dtype=object).copy())
-            bounds = shapely.bounds(arr)
-            bad = ~np.isfinite(bounds).all(axis=1)
-            arr[bad] = None
-            bounds[bad] = np.nan
-            self._cache = {key: (arr, shapely.STRtree(arr), bounds)}
-        return self._cache[key]
+        hit = self._cache.get(key)
+        if hit is not None:
+            return hit
+        geo = self.gdf.geometry
+        if crs and geo.crs and geo.crs != crs:
+            geo = geo.to_crs(crs)
+        arr = shapely.force_2d(geo.to_numpy(dtype=object).copy())
+        bounds = shapely.bounds(arr)
+        bad = ~np.isfinite(bounds).all(axis=1)
+        arr[bad] = None
+        bounds[bad] = np.nan
+        cache = self._cache  # çizim iş parçacığının kopyası aynı sözlüğü paylaşır
+        result = cache[key] = (arr, shapely.STRtree(arr), bounds)
+        for old in [k for k in list(cache) if k != key]:
+            cache.pop(old, None)
+        return result
+
+    def snapshot(self):
+        """Arka planda çizim için tutarlı kopya."""
+        twin = copy.copy(self)
+        twin.selected = self.selected.copy()
+        return twin
 
     def extent(self, crs):
         if self.kind == "table":
             return None
+        if self.online:
+            return rasterio.warp.transform_bounds("EPSG:4326", crs or "EPSG:3857", *DEFAULT_VIEW)
         if self.raster:
             with rasterio.open(self.raster) as src:
                 box = src.bounds
@@ -147,10 +175,54 @@ class Layer:
     def categorize(self, field):
         self.cat_field, self.cats = field, []
         if field:
+            self.grad = None
             values = self.gdf[field].dropna().astype(str).value_counts().index[:MAX_CATEGORIES]
             self.cats = [[v, PALETTE[i % len(PALETTE)]] for i, v in enumerate(sorted(values))]
 
+    def graduate(self, field, kind="color", method="Eşit adet", n=5, ramp="Mavi", reverse=False, sizes=(4, 24)):
+        values = pd.to_numeric(self.gdf[field], errors="coerce").astype("float64")
+        edges = symbology.breaks(values, method, int(n))
+        if not edges:
+            raise PaftaError(f"{field} alanında sayısal değer yok.")
+        k = max(1, len(edges) - 1)
+        self.cat_field, self.cats = None, []
+        self.grad = {"field": field, "kind": kind, "method": method, "n": int(n), "ramp": ramp, "reverse": reverse,
+                     "edges": edges, "colors": symbology.ramp_hex(ramp, k, reverse),
+                     "sizes": [float(s) for s in np.linspace(sizes[0], sizes[1], k)]}
+
+    def _classes(self):
+        values = pd.to_numeric(self.gdf[self.grad["field"]], errors="coerce").astype("float64")
+        return symbology.classify(values, self.grad["edges"])
+
+    def feature_sizes(self):
+        """Dereceli boyut: nokta çapı; çizgide kalınlık bunun beşte biridir."""
+        if not self.grad or self.grad["kind"] != "size" or self.grad["field"] not in self.gdf:
+            return None
+        return np.array([*self.grad["sizes"], 3.0])[self._classes()]
+
+    def legend(self):
+        """(ad, renk, boyut) satırları; tek sembolde boş."""
+        if self.cat_field:
+            rows = [(v, c, None) for v, c in self.cats]
+            if self.gdf is not None and self.cat_field in self.gdf:
+                seen = self.gdf[self.cat_field].dropna().astype(str)
+                if self.gdf[self.cat_field].isna().any() or not seen.isin([v for v, _ in self.cats]).all():
+                    rows.append(("Diğer", OTHER_COLOR, None))
+            return rows
+        if self.grad:
+            e = self.grad["edges"]
+            text = [f"{_number(a)} – {_number(b)}" for a, b in zip(e[:-1], e[1:])]
+            if self.grad["kind"] == "size":
+                return [(t, self.color, s) for t, s in zip(text, self.grad["sizes"])]
+            return [(t, c, None) for t, c in zip(text, self.grad["colors"])]
+        return []
+
+    def in_scale(self, scale):
+        return not (self.min_scale and scale > self.min_scale) and not (self.max_scale and scale < self.max_scale)
+
     def feature_colors(self):
+        if self.grad and self.grad["kind"] == "color" and self.grad["field"] in self.gdf:
+            return np.array([*self.grad["colors"], OTHER_COLOR], dtype=object)[self._classes()]
         if not self.cat_field or self.cat_field not in self.gdf:
             return None
         values = self.gdf[self.cat_field]
@@ -158,6 +230,8 @@ class Layer:
 
     def raster_stretch(self):
         """%2-98 aralığına göre gösterim sınırları (bir kez hesaplanır)."""
+        if self.online:
+            return [1, 2, 3], [(0.0, 255.0)] * 3
         if self.stretch is None:
             with rasterio.open(self.raster) as src:
                 bands = [1, 2, 3] if src.count >= 3 else [1]
@@ -210,6 +284,11 @@ class Layer:
         return self.gdf[self.selected] if self.selected.any() else self.gdf
 
 
+def _number(v):
+    text = f"{v:,.2f}".rstrip("0").rstrip(".") if abs(v) < 1e12 else f"{v:g}"
+    return text.replace(",", "\0").replace(".", ",").replace("\0", ".")
+
+
 def to_float(text):
     text = text.strip()
     if "," in text:
@@ -241,30 +320,33 @@ def _shp_encoding(path):
 
 def open_vector(path, sublayer=None) -> Layer:
     path = str(path)
+    name = sublayer if sublayer and Path(path).suffix.lower() in (".gdb", ".gpkg", ".kml", ".dxf") else Path(path).stem
+    opts = {}
+    if sublayer is not None:
+        opts["layer"] = sublayer
+    enc = _shp_encoding(path)
+    if enc:
+        opts["encoding"] = enc
     try:
-        opts = {}
-        if sublayer is not None:
-            opts["layer"] = sublayer
-        enc = _shp_encoding(path)
-        if enc:
-            opts["encoding"] = enc
         stamp = source_stamp(path)
-        data = pyogrio.read_dataframe(path, **opts)
-        info = pyogrio.read_info(path, **opts)
-        for field, kind in zip(info["fields"], info["dtypes"]):
-            # boş değer içeren tamsayılar ondalığa dönüşmesin
-            if field in data and data[field].dtype.kind == "f" and str(kind).startswith(("int", "bool")):
-                data[field] = data[field].astype("boolean" if str(kind) == "bool" else "Int64")
+        layer = layer_from_source(path, name, **opts)
     except Exception as exc:
         raise PaftaError(f"Veri okunamadı: {Path(path).name}\n{exc}") from exc
+    layer.path, layer.sublayer, layer.stamp, layer.dirty = path, sublayer, stamp, False
+    return layer
+
+
+def layer_from_source(source, name, **opts) -> Layer:
+    data = pyogrio.read_dataframe(source, **opts)
+    info = pyogrio.read_info(source, **{k: v for k, v in opts.items() if k != "max_features"})
+    for field, kind in zip(info["fields"], info["dtypes"]):
+        # boş değer içeren tamsayılar ondalığa dönüşmesin
+        if field in data and data[field].dtype.kind == "f" and str(kind).startswith(("int", "bool")):
+            data[field] = data[field].astype("boolean" if str(kind) == "bool" else "Int64")
     if not isinstance(data, gpd.GeoDataFrame):
         data = _points_from_table(data)
-    name = sublayer if sublayer and Path(path).suffix.lower() in (".gdb", ".gpkg", ".kml", ".dxf") else Path(path).stem
     base = str(info["geometry_type"] or "").replace("Multi", "").replace("2.5D ", "").split(" ")[0]
-    layer = Layer(name, data, path=path, sublayer=sublayer,
-                  geom_type=base if base in ("Point", "LineString", "Polygon") else None)
-    layer.stamp = stamp
-    return layer
+    return Layer(name, data, geom_type=base if base in ("Point", "LineString", "Polygon") else None)
 
 
 def source_stamp(path):
@@ -300,7 +382,9 @@ def open_raster(path) -> Layer:
             pass
     except Exception as exc:
         raise PaftaError(f"Raster okunamadı: {Path(path).name}\n{exc}") from exc
-    return Layer(Path(path).stem, path=path, raster=str(path))
+    layer = Layer(Path(path).stem, path=path, raster=str(path))
+    layer.raster_stretch()  # her çizimde yeniden hesaplanmasın
+    return layer
 
 
 def _writable(gdf, ext):
@@ -511,7 +595,7 @@ def location_mask(a, b, predicate="intersects"):
 
 
 # --- proje ----------------------------------------------------------------
-def save_project(path, layers, crs, extent):
+def save_project(path, layers, crs, extent, layouts=()):
     path = Path(path)
     data_path = path.with_name(path.stem + "_veri.gpkg")
     memory = [l for l in layers if l.dirty and not l.raster]
@@ -529,6 +613,9 @@ def save_project(path, layers, crs, extent):
     items = []
     for layer in layers:
         item = {k: getattr(layer, k) for k in Layer.STYLE}
+        if layer.online:
+            items.append({**item, "online": layer.raster})
+            continue
         source = data_path if id(layer) in stored else Path(layer.path)
         try:
             item["path"] = os.path.relpath(source, path.parent)
@@ -538,14 +625,14 @@ def save_project(path, layers, crs, extent):
         item["raster"] = bool(layer.raster)
         item["crs"] = layer.gdf.crs.to_wkt() if layer.gdf is not None and layer.gdf.crs else None
         items.append(item)
-    body = {"pafta": 1, "crs": crs.to_wkt() if crs else None, "extent": extent, "layers": items}
+    body = {"pafta": 1, "crs": crs.to_wkt() if crs else None, "extent": extent, "layers": items, "layouts": list(layouts)}
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(body, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, path)
 
 
 def load_project(path):
-    """(katmanlar, crs, görünüm, açılamayanlar)"""
+    """(katmanlar, crs, görünüm, açılamayanlar, sayfa düzenleri)"""
     path = Path(path)
     try:
         body = json.loads(path.read_text(encoding="utf-8"))
@@ -554,6 +641,11 @@ def load_project(path):
         raise PaftaError(f"Proje dosyası okunamadı: {path.name}") from exc
     layers, missing = [], []
     for item in items:
+        if item.get("online"):
+            layer = Layer(item["name"], raster=item["online"], online=True)
+            _apply_style(layer, item)
+            layers.append(layer)
+            continue
         source = (path.parent / item["path"]).resolve()
         try:
             if not source.exists():
@@ -562,12 +654,17 @@ def load_project(path):
         except PaftaError as exc:
             missing.append(f"{item['name']}: {exc}")
             continue
-        for key in Layer.STYLE:
-            setattr(layer, key, item[key])
+        _apply_style(layer, item)
         if source.name == path.stem + "_veri.gpkg":
             layer.dirty = True  # veri yalnızca projeyle birlikte saklanıyor
         elif layer.gdf is not None and layer.gdf.crs is None and item.get("crs"):
             layer.gdf = layer.gdf.set_crs(CRS.from_wkt(item["crs"]))
         layers.append(layer)
     crs = CRS.from_wkt(body["crs"]) if body.get("crs") else None
-    return layers, crs, body.get("extent"), missing
+    return layers, crs, body.get("extent"), missing, body.get("layouts", [])
+
+
+def _apply_style(layer, item):
+    for key in Layer.STYLE:
+        if key in item:  # eski sürüm projelerinde olmayan ayarlar varsayılan kalır
+            setattr(layer, key, item[key])

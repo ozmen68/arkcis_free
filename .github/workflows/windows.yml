@@ -31,6 +31,16 @@ jobs:
           $p = Start-Process dist/Pafta/Pafta.exe -ArgumentList '--self-test' -PassThru
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Paket 2 dakikada yanıt vermedi' }
           if ($p.ExitCode -ne 0) { throw "Paket denemesi başarısız: $($p.ExitCode)" }
+      - name: Çevrimiçi altlığı dene
+        continue-on-error: true  # dış sunucuya bağlıdır, paketi engellemez
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $p = Start-Process dist/Pafta/Pafta.exe -ArgumentList '--self-test-online' -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'Altlık 1 dakikada gelmedi' }
+          if ($p.ExitCode -ne 0) { throw "Altlık denemesi başarısız: $($p.ExitCode)" }
+          Write-Output 'Altlık HTTPS ile alındı'
       - uses: actions/upload-artifact@v4
         with:
           name: Pafta-Windows

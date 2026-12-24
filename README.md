@@ -4,15 +4,18 @@ Windows için bağımsız, Türkçe masaüstü CBS uygulaması. ArcGIS Pro gerek
 
 Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarımı içermez.
 
-## Sürüm 0.2
+## Sürüm 0.3
 
 - **Veri:** `.gdb`, Shapefile, GeoPackage, GeoJSON, KML, DXF, GML, CSV ve GeoTIFF açar. `.gdb`, Shapefile, GeoPackage, GeoJSON ve CSV olarak kaydeder.
-- **Harita:** gezinme, ölçek, koordinat dönüşümü, renklendirme, etiket, uzunluk ve alan ölçümü.
+- **Harita:** gezinme, ölçek, koordinat dönüşümü, uzunluk ve alan ölçümü. Çizim arka planda yapılır; çok büyük görüntülerin yalnızca ekrandaki kısmı okunur.
+- **Sembol ve etiket:** kategori, dereceli renk ve boyut (doğal kırılma, eşit adet, eşit aralık, standart sapma), renk rampaları, tarama, çizgi ve nokta biçimleri, ifadeyle etiket, ölçeğe göre görünürlük.
+- **Çevrimiçi:** OpenStreetMap, XYZ, WMS, WMTS ve WFS katmanları.
+- **Sayfa düzeni:** sürükleyerek düzenlenen sayfalar; harita, lejant, tablo, ölçek, metin ve resim öğeleri; seri pafta.
 - **Tablo:** sıralama, seçim, hücre düzenleme, özniteliğe ve konuma göre seçim.
 - **Çizim ve düzenleme:** yeni katman, nokta/çizgi/alan çizimi, köşe düzenleme, taşıma, bölme, birleştirme, silme, yakalama, geri al ve yinele.
 - **Alanlar:** alan ekleme ve silme, ifadeyle alan hesaplama, ortak alanla tablo birleştirme.
 - **Analiz:** tampon, kes, kesişim, birleşim, fark, kaynaştır, konuma göre birleştir ve diğerleri (11 araç).
-- **Çıktı:** başlık, lejant, kuzey oku ve ölçekle PDF ya da PNG.
+- **Çıktı:** PDF ya da PNG.
 
 ### Düzenlemeler nereye kaydedilir?
 
@@ -39,6 +42,9 @@ Testler: `pip install pytest`, ardından `python -m pytest`.
 
 - `pafta/core.py`: veri, analiz, proje dosyası (arayüzden bağımsız)
 - `pafta/edit.py`: geometri düzenleme, geri alma, alan hesaplama, kaynağa kayıt
-- `pafta/render.py`: harita ve sayfa çizimi
+- `pafta/render.py`: harita çizimi
+- `pafta/symbology.py`: sınıflandırma ve renk rampaları
+- `pafta/online.py`: XYZ, WMS, WMTS, WFS
+- `pafta/layout.py`, `pafta/layoutui.py`: sayfa düzeni ve tasarımcısı
 - `pafta/widgets.py`: tuval, tablo, pencereler
 - `pafta/window.py`: ana pencere ve araç listesi

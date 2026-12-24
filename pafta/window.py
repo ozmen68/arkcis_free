@@ -4,14 +4,16 @@ from pathlib import Path
 
 import numpy as np
 import shapely
-from PySide6.QtCore import QMarginsF, QObject, QRunnable, QSize, Qt, QThreadPool, Signal
-from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QImage, QKeySequence, QPageLayout, QPageSize, QPainter, QPdfWriter, QPixmap
+from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, Signal
+from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QFileDialog, QInputDialog, QLabel,
                                QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressDialog,
                                QTextBrowser)
 from html import escape
 
-from . import __version__, core, edit, render
+from . import __version__, core, edit, online, render
+from . import layout as lay
+from .layoutui import LayoutWindow
 from .widgets import AttributeTable, FormDialog, MapCanvas, StyleDialog
 
 STYLE = """
@@ -54,6 +56,7 @@ class MainWindow(QMainWindow):
         self.layers, self.crs = [], None
         self.project_path, self.modified, self._job = None, False, None
         self.history = edit.History()
+        self.layouts, self.layout_windows = [], []
         self.target = None  # köşeleri düzenlenen (katman, satır)
         self.snap_on = True
         self.resize(1320, 820)
@@ -137,7 +140,16 @@ class MainWindow(QMainWindow):
         add = act(m, "Veri aç…", self.choose_files, "Ctrl+D")
         gdb = act(m, "Dosya veritabanı (.gdb) aç…", self.choose_gdb, "Ctrl+G")
         m.addSeparator()
-        out = act(m, "Harita çıktısı al…", self.export_map, "Ctrl+P")
+        base = act(m, "Altlık ekle: OpenStreetMap", lambda: self.add_layers([online.xyz(*online.OSM)]))
+        act(m, "XYZ karo katmanı…", self.add_xyz)
+        act(m, "WMS katmanı…", self.add_wms)
+        act(m, "WMTS katmanı…", self.add_wmts)
+        act(m, "WFS katmanı…", self.add_wfs)
+        m.addSeparator()
+        out = act(m, "Hızlı harita çıktısı…", self.export_map, "Ctrl+P")
+        page = act(m, "Yeni sayfa düzeni…", self.new_layout, "Ctrl+L")
+        self.layout_menu = m.addMenu("Sayfa düzenleri")
+        self.layout_menu.aboutToShow.connect(self._fill_layouts)
         m.addSeparator()
         act(m, "Çıkış", self.close)
 
@@ -191,7 +203,7 @@ class MainWindow(QMainWindow):
         bar = self.addToolBar("Ana araçlar")
         bar.setObjectName("bar")
         bar.setMovable(False)
-        for a, text in ((add, "Veri aç"), (gdb, ".gdb aç"), (sav, "Kaydet")):
+        for a, text in ((add, "Veri aç"), (gdb, ".gdb aç"), (base, "Altlık"), (sav, "Kaydet")):
             a.setIconText(text)
             bar.addAction(a)
         bar.addSeparator()
@@ -210,7 +222,7 @@ class MainWindow(QMainWindow):
             self.modes[mode] = a
         self.modes["pan"].setChecked(True)
         bar.addSeparator()
-        for a, text in ((full, "Tümünü göster"), (tab, "Tablo"), (out, "Çıktı al")):
+        for a, text in ((full, "Tümünü göster"), (tab, "Tablo"), (out, "Çıktı al"), (page, "Sayfa düzeni")):
             a.setIconText(text)
             bar.addAction(a)
 
@@ -557,7 +569,7 @@ class MainWindow(QMainWindow):
             item.setFlags((item.flags() | Qt.ItemIsUserCheckable) & ~Qt.ItemIsDropEnabled)
             item.setCheckState(Qt.Checked if layer.visible else Qt.Unchecked)
             item.setData(Qt.UserRole, id(layer))
-            where = layer.path or "Bellekte; projeyle birlikte kaydedilir"
+            where = layer.path or ("Çevrimiçi" if layer.online else "Bellekte; projeyle birlikte kaydedilir")
             item.setToolTip(f"{layer.geometry_name()}\n{core.crs_label(layer.crs)}\n{where}")
             self.list.addItem(item)
         self.list.setIconSize(QSize(18, 18))
@@ -574,7 +586,7 @@ class MainWindow(QMainWindow):
         pix.fill(Qt.transparent)
         p = QPainter(pix)
         p.setRenderHint(QPainter.Antialiasing)
-        colors = [c for _, c in layer.cats[:3]] if layer.cat_field else [layer.color]
+        colors = [r[1] for r in layer.legend()[:3]] or [layer.color]
         kind = layer.geometry_name()
         if kind in ("Raster", "Tablo"):
             colors = ["#5b6b7a", "#a9b4bf", "#d7dde3"]
@@ -582,7 +594,10 @@ class MainWindow(QMainWindow):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(c))
             if kind == "Nokta":
-                p.drawEllipse(4 + i * 3, 4, 9, 9)
+                if len(set(colors)) == 1:
+                    render.draw_marker(p, layer.marker, 9, 9, 6)
+                    break
+                render.draw_marker(p, layer.marker, 6 + i * 3, 9, 5)
             elif kind == "Çizgi":
                 p.drawRect(1, 4 + i * 4, 16, 3)
             else:
@@ -622,15 +637,18 @@ class MainWindow(QMainWindow):
         menu.exec(self.list.mapToGlobal(pos))
 
     def add_layers(self, layers):
-        first = not any(l.kind != "table" for l in self.layers)
+        first = not any(l.kind != "table" and not l.online for l in self.layers)
+        data = [l for l in layers if l.kind != "table" and not l.online]
+        if first and data and data[0].crs is not None:
+            self.crs = data[0].crs  # yalnızca altlık varken harita verinin sistemine geçer
         for layer in layers:
             if self.crs is None and layer.kind != "table":
                 self.crs = layer.crs
             layer.history = self.history
-            self.layers.insert(0, layer)
+            self.layers.insert(len(self.layers) if layer.online else 0, layer)
         self.touch()
-        self.sync(0)
-        if first:
+        self.sync(self.layers.index(layers[-1]) if layers else 0)
+        if (first and data) or len(self.layers) == len(layers):
             self.zoom_all()
         unknown = [l.name for l in layers if l.kind != "table" and l.crs is None]
         if unknown:
@@ -733,9 +751,13 @@ class MainWindow(QMainWindow):
         if layer:
             dlg = StyleDialog(self, layer)
             if dlg.exec() == QDialog.Accepted:
-                dlg.apply()
+                try:
+                    dlg.apply()
+                except core.PaftaError as exc:
+                    return self.error(str(exc))
                 self.touch()
                 self.sync()
+        return None
 
     def remove_layer(self):
         layer = self.need(vector=False)
@@ -910,7 +932,8 @@ class MainWindow(QMainWindow):
 
     # --- görünüm
     def zoom_all(self):
-        boxes = [b for b in (l.extent(self.crs) for l in self.layers) if b and np.isfinite(b).all()]
+        layers = [l for l in self.layers if not l.online] or self.layers
+        boxes = [b for b in (l.extent(self.crs) for l in layers) if b and np.isfinite(b).all()]
         if boxes:
             b = np.array(boxes)
             self.canvas.set_extent((*b[:, :2].min(axis=0), *b[:, 2:].max(axis=0)))
@@ -941,6 +964,110 @@ class MainWindow(QMainWindow):
         if digits and int(digits):
             self.canvas.set_scale(int(digits))
 
+    # --- çevrimiçi
+    def ask_url(self, title, note, example=""):
+        text, ok = QInputDialog.getText(self, title, note, text=example)
+        return text.strip() if ok and text.strip() else None
+
+    def add_xyz(self):
+        dlg = FormDialog(self, "XYZ karo katmanı", [
+            ("name", "Ad", "text", "Altlık"), ("url", "Adres", "text", "https://"),
+            ("zmax", "En yüksek yakınlık", "number", 19), ("attribution", "Kaynak bilgisi", "text", "")],
+            "Adreste {z}, {x} ve {y} bulunmalı. Servisin kullanım koşullarına uy ve istediği kaynak bilgisini yaz.", "Ekle")
+        if dlg.exec() == QDialog.Accepted:
+            v = dlg.values()
+            ok, layer = self._try(lambda: online.xyz(v["name"].strip() or "Altlık", v["url"], v["zmax"], v["attribution"].strip()))
+            if ok:
+                self.add_layers([layer])
+
+    def _choose(self, title, entries):
+        """entries: (gösterilen ad, veri); seçilen veri ya da None."""
+        dlg = FormDialog(self, title, [("pick", "Katman", "choice", entries)], ok="Ekle")
+        return dlg.values()["pick"] if dlg.exec() == QDialog.Accepted else None
+
+    def add_wms(self):
+        url = self.ask_url("WMS katmanı", "WMS adresi:")
+        if url:
+            def pick(entries):
+                e = self._choose("WMS katmanı", [(e[1], e) for e in entries])
+                ok, layer = self._try(online.wms, url, e) if e else (False, None)
+                if ok:
+                    self.add_layers([layer])
+            self.run("Sunucu sorgulanıyor…", lambda: online.wms_layers(url), pick)
+
+    def add_wmts(self):
+        url = self.ask_url("WMTS katmanı", "WMTS tanım (GetCapabilities) adresi:")
+        if url:
+            def pick(entries):
+                e = self._choose("WMTS katmanı", [(e[1], e) for e in entries])
+                if e:
+                    self.add_layers([online.wmts(e, url)])
+            self.run("Sunucu sorgulanıyor…", lambda: online.wmts_layers(url), pick)
+
+    def add_wfs(self):
+        url = self.ask_url("WFS katmanı", "WFS adresi:")
+        if url:
+            def pick(entries):
+                name = self._choose("WFS katmanı", entries)
+                if name:
+                    self.run("Nesneler indiriliyor…", lambda: online.wfs(url, name), done)
+
+            def done(layer):
+                self.add_layers([layer])
+                if len(layer.gdf) >= 20000:
+                    self.error("Yalnızca ilk 20.000 nesne indirildi.")
+            self.run("Sunucu sorgulanıyor…", lambda: online.wfs_layers(url), pick)
+
+    # --- sayfa düzeni
+    def project_name(self):
+        return Path(self.project_path).stem if self.project_path else ""
+
+    def new_layout(self):
+        dlg = FormDialog(self, "Yeni sayfa düzeni", [
+            ("name", "Ad", "text", f"Pafta {len(self.layouts) + 1}"), ("title", "Başlık", "text", self.project_name()),
+            ("page", "Sayfa", "choice", [(p, p) for p in ("A4", "A3", "A2", "A1", "A0", "A5")]),
+            ("portrait", "Dikey", "check", False)], ok="Oluştur")
+        if dlg.exec() == QDialog.Accepted:
+            v = dlg.values()
+            layout = lay.default(v["name"].strip() or "Pafta", v["title"].strip(), self.canvas.extent(), v["page"], v["portrait"])
+            self.layouts.append(layout)
+            self.touch()
+            self.open_layout(layout)
+
+    def open_layout(self, layout):
+        win = next((w for w in self.layout_windows if w.layout_ is layout), None)
+        if win is None:
+            win = LayoutWindow(self, layout)
+            self.layout_windows.append(win)
+        win.show()
+        win.raise_()
+        win.refresh_items()
+        return win
+
+    def _close_layouts(self):
+        for w in self.layout_windows:
+            w.close()
+            w.deleteLater()
+        self.layout_windows = []
+
+    def _fill_layouts(self):
+        self.layout_menu.clear()
+        if not self.layouts:
+            self.layout_menu.addAction("Henüz sayfa düzeni yok").setEnabled(False)
+        for layout in self.layouts:
+            sub = self.layout_menu.addMenu(layout["name"])
+            sub.addAction("Aç", lambda l=layout: self.open_layout(l))
+            sub.addAction("Sil", lambda l=layout: self.delete_layout(l))
+
+    def delete_layout(self, layout):
+        if self.confirm(f"“{layout['name']}” sayfa düzeni silinsin mi? Bu işlem geri alınamaz."):
+            for w in [w for w in self.layout_windows if w.layout_ is layout]:
+                w.close()
+                w.deleteLater()
+                self.layout_windows.remove(w)
+            self.layouts[:] = [l for l in self.layouts if l is not layout]
+            self.touch()
+
     # --- çıktı
     def export_map(self):
         if not self.layers:
@@ -964,32 +1091,12 @@ class MainWindow(QMainWindow):
         return self.error("Bazı katmanlar çizilemedi:\n" + "\n".join(errors)) if errors else None
 
     def write_map(self, path, title="", page="A4"):
-        dpi = 200
-        size = {"A4": QPageSize.A4, "A3": QPageSize.A3}[page]
-        if path.lower().endswith(".pdf"):
-            dev = QPdfWriter(path)
-            dev.setResolution(dpi)
-            dev.setTitle(title)
-            dev.setPageLayout(QPageLayout(QPageSize(size), QPageLayout.Landscape, QMarginsF(0, 0, 0, 0)))
-            w, h = dev.width(), dev.height()
-        else:
-            mm = {"A4": (297, 210), "A3": (420, 297)}[page]
-            w, h = (round(v / 25.4 * dpi) for v in mm)
-            dev = QImage(w, h, QImage.Format_RGB32)
-            dev.setDotsPerMeterX(round(dpi / 0.0254))
-            dev.setDotsPerMeterY(round(dpi / 0.0254))
-        p = QPainter()
-        if not p.begin(dev):
-            raise core.PaftaError("Dosya yazılamadı. Başka bir programda açık olabilir.")
-        errors = render.draw_layout(p, self.layers, self.crs, self.canvas.extent(), title, w, h, dpi)
-        p.end()
-        if isinstance(dev, QImage) and not dev.save(path):
-            raise core.PaftaError("Dosya yazılamadı. Klasöre yazma iznini kontrol et.")
-        return errors
+        layout = lay.default(title or "Harita", title, self.canvas.extent(), page)
+        return lay.export(layout, path, [l.snapshot() for l in self.layers], self.crs, self.project_name(), self.canvas.extent())
 
     # --- proje
     def ok_to_discard(self):
-        if not self.modified or not self.layers:
+        if not self.modified or not (self.layers or self.layouts):
             return True
         box = QMessageBox(QMessageBox.Question, "Pafta", "Projedeki değişiklikler kaydedilsin mi?", parent=self)
         save = box.addButton("Kaydet", QMessageBox.AcceptRole)
@@ -1002,7 +1109,8 @@ class MainWindow(QMainWindow):
 
     def new_project(self):
         if self.ok_to_discard():
-            self.layers, self.crs, self.project_path, self.modified = [], None, None, False
+            self._close_layouts()
+            self.layers, self.crs, self.project_path, self.modified, self.layouts = [], None, None, False, []
             self.history.drop()
             self.sync()
 
@@ -1015,7 +1123,8 @@ class MainWindow(QMainWindow):
             return
 
         def show(result):
-            self.layers, self.crs, ext, missing = result
+            self._close_layouts()
+            self.layers, self.crs, ext, missing, self.layouts = result
             self.history.drop()
             for layer in self.layers:
                 layer.history = self.history
@@ -1036,7 +1145,7 @@ class MainWindow(QMainWindow):
             if not path.lower().endswith(".pafta"):
                 path += ".pafta"
         try:
-            core.save_project(path, self.layers, self.crs, list(map(float, self.canvas.extent())))
+            core.save_project(path, self.layers, self.crs, list(map(float, self.canvas.extent())), self.layouts)
         except (core.PaftaError, OSError) as exc:
             self.error(f"Proje kaydedilemedi.\n{exc}")
             return False
@@ -1050,6 +1159,7 @@ class MainWindow(QMainWindow):
             self.error("Bir işlem sürüyor. Bitince kapatabilirsin.")
             e.ignore()
         elif self.ok_to_discard():
+            self.canvas.stop()
             e.accept()
         else:
             e.ignore()
@@ -1087,7 +1197,7 @@ def self_test():
     app = QApplication(sys.argv)  # noqa: F841
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
-        data = gpd.GeoDataFrame({"ad": ["Işık"]}, geometry=[shapely.box(5e5, 44e5, 5e5 + 100, 44e5 + 100)], crs=5254)
+        data = gpd.GeoDataFrame({"ad": ["Işık"], "n": [5]}, geometry=[shapely.box(5e5, 44e5, 5e5 + 100, 44e5 + 100)], crs=5254)
         for name in ("t.gdb", "t.gpkg", "t.shp"):
             core.export(data, tmp / name, "t")
         layer = core.open_vector(tmp / "t.gdb", "t")
@@ -1100,9 +1210,32 @@ def self_test():
         win.add_layers([core.open_raster(tmp / "t.tif"), layer])
         assert win.write_map(str(tmp / "t.pdf"), title="Deneme") == []
         assert (tmp / "t.pdf").stat().st_size > 5000
+        layer.graduate("n")
+        page = lay.default("Pafta 1", "{pafta}", win.canvas.extent())
+        page["series"] = {"layer": layer.name, "field": "ad", "margin": 10}
+        assert lay.export(page, str(tmp / "s.pdf"), win.layers, win.crs) == []
+        assert (tmp / "s.pdf").stat().st_size > 5000
+        win.canvas.stop()
+
+
+def self_test_online():
+    """HTTPS üzerinden tek bir altlık karosu ister."""
+    from PySide6.QtGui import QImage
+
+    app = QApplication(sys.argv)  # noqa: F841
+    img = QImage(256, 256, QImage.Format_RGB32)
+    img.fill(Qt.white)
+    p = QPainter(img)
+    size = online.WORLD / 16
+    errors = render.draw_map(p, [online.xyz(*online.OSM)], core.parse_crs(3857), (size * 3, size * 4, size * 5, size * 6), 256, 256)
+    p.end()
+    assert errors == [] and len({img.pixel(x, y) for x in range(0, 256, 8) for y in range(0, 256, 8)}) > 5, errors
 
 
 def main():
+    if "--self-test-online" in sys.argv:
+        self_test_online()
+        return 0
     if "--self-test" in sys.argv:
         self_test()
         return 0

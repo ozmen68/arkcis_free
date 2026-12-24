@@ -15,8 +15,8 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | --- | --- | --- |
 | 1. Görüntüle ve analiz et | Veri açma, harita, katman, tablo, 11 analiz aracı, tek sayfa çıktı | Hazır (0.1) |
 | 2. Düzenle | Çizim, köşe düzenleme, yakalama, geri alma, alan hesaplama, tablo birleştirme, kaynağa güvenli kayıt | Hazır (0.2) |
-| 3. Haritacılık | Dereceli semboller, sınıflandırma, ifadeyle etiket, çoklu harita, sayfa düzeni, seri pafta, WMS/WMTS/WFS altlıkları | Sırada |
-| 4. Veritabanı | Alt tür ve alan tanım kümeleri, ilişki sınıfları, topoloji kuralları, PostGIS, çok kullanıcılı düzenleme ve sürümleme | |
+| 3. Haritacılık | Dereceli semboller, sınıflandırma, ifadeyle etiket, sayfa düzeni, seri pafta, XYZ/WMS/WMTS/WFS | Hazır (0.3) |
+| 4. Veritabanı | Bir projede birden çok harita (3. aşamadan kaldı), alt tür ve alan tanım kümeleri, ilişki sınıfları, topoloji kuralları, PostGIS, çok kullanıcılı düzenleme ve sürümleme | Sırada |
 | 5. Raster ve arazi (Spatial Analyst) | Raster hesaplama, eğim, bakı, gölgeleme, eşyükselti, enterpolasyon, hidroloji, maliyet uzaklığı, yoğunluk | |
 | 6. Otomasyon | Araç kutusu, model kurucu, Python penceresi, toplu işlem, eklenti sistemi | |
 | 7. Görüntü (Image Analyst, Reality) | Bant işlemleri, sınıflandırma, coğrafi referanslama, ortofoto, derin öğrenme | |

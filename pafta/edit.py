@@ -349,6 +349,8 @@ def delete_field(layer, name):
         layer.label_field = None
     if layer.cat_field == name:
         layer.categorize(None)
+    if layer.grad and layer.grad["field"] == name:
+        layer.grad = None
 
 
 _BIN = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,

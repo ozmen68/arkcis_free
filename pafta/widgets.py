@@ -1,14 +1,40 @@
 """Harita tuvali, öznitelik tablosu ve ortak pencereler."""
 
 import numpy as np
+import pandas as pd
 import shapely
 from pyproj import Geod, Transformer
-from PySide6.QtCore import QAbstractTableModel, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-                               QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableView, QVBoxLayout, QWidget)
+from PySide6.QtCore import QAbstractTableModel, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, QRectF, QRunnable, QObject, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+                               QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QTableView, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
-from . import core, render
+from . import core, edit, render, symbology
+
+
+class _DrawSignals(QObject):
+    done = Signal(int, object, object, object)
+
+
+class _Draw(QRunnable):
+    """Haritayı arka planda çizer; arayüz bu sırada donmaz."""
+
+    def __init__(self, number, layers, crs, ext, size, ratio):
+        super().__init__()
+        self.args, self.signals = (number, layers, crs, ext, size, ratio), _DrawSignals()
+        self.setAutoDelete(False)
+
+    def run(self):
+        number, layers, crs, ext, (w, h), ratio = self.args
+        img = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
+        img.fill(QColor("#ffffff"))
+        p = QPainter(img)
+        try:
+            errors = render.draw_map(p, layers, crs, ext, w, h, ratio)
+        except Exception as exc:
+            errors = [str(exc)]
+        p.end()
+        self.signals.done.emit(number, img, ext, errors)
 
 
 class MapCanvas(QWidget):
@@ -40,6 +66,10 @@ class MapCanvas(QWidget):
         self._grab = self._hover = self._cursor = self._snap = None
         self._timer = QTimer(self, singleShot=True, interval=90)
         self._timer.timeout.connect(self.redraw)
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(1)
+        self._pool.setExpiryTimeout(-1)  # açık çevrimiçi bağlantılar iş parçacığında yaşar
+        self._job, self._again, self._number = None, False, 0
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMinimumSize(320, 240)
@@ -132,16 +162,34 @@ class MapCanvas(QWidget):
     def redraw(self):
         if self.width() < 2 or self.height() < 2:
             return
+        if self._job:  # süren çizim bitince güncel görünümle yeniden çizilir
+            self._again = True
+            return
         ratio = self.devicePixelRatioF()
-        img = QImage(round(self.width() * ratio), round(self.height() * ratio), QImage.Format_ARGB32_Premultiplied)
-        img.fill(QColor("#ffffff"))
-        p = QPainter(img)
-        errors = render.draw_map(p, self.layers, self.crs, self.extent(), img.width(), img.height(), ratio)
-        p.end()
-        self._img, self._img_view = img, self.extent()
+        self._number += 1
+        size = (round(self.width() * ratio), round(self.height() * ratio))
+        self._job = _Draw(self._number, [l.snapshot() for l in self.layers], self.crs, self.extent(), size, ratio)
+        self._job.signals.done.connect(self._drawn, Qt.QueuedConnection)
+        self._pool.start(self._job)
+
+    def _drawn(self, _number, img, ext, errors):
+        self._job = None
+        self._img, self._img_view = img, ext
         self.update()
         if errors:
             self.failed.emit("; ".join(errors))
+        if self._again:
+            self._again = False
+            self.redraw()
+
+    @property
+    def busy(self):
+        return self._job is not None or self._timer.isActive()
+
+    def stop(self):
+        self._timer.stop()
+        self._again = False
+        self._pool.waitForDone(30000)
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -150,6 +198,7 @@ class MapCanvas(QWidget):
             a = self.to_screen(self._img_view[0], self._img_view[3])
             b = self.to_screen(self._img_view[2], self._img_view[1])
             p.drawImage(QRect(a.toPoint(), QPoint(round(b.x()) - 1, round(b.y()) - 1)), self._img)
+        render.draw_attribution(p, self.layers, self.width(), self.height())
         if not self.layers:
             p.setPen(QColor("#5b6675"))
             p.drawText(self.rect(), Qt.AlignCenter, "Başlamak için Dosya menüsünden veri aç\nya da dosyayı buraya sürükle.")
@@ -493,6 +542,23 @@ class AttributeTable(QWidget):
                           "Değiştirmek için hücreye çift tıkla.")
 
 
+class ColorButton(QPushButton):
+    def __init__(self, color):
+        super().__init__()
+        self.set(color)
+        self.clicked.connect(self._pick)
+
+    def set(self, color):
+        self.color = color
+        self.setText(color)
+        self.setStyleSheet(f"background:{color};color:{'#000' if QColor(color).lightness() > 130 else '#fff'};")
+
+    def _pick(self):
+        c = QColorDialog.getColor(QColor(self.color), self, "Renk seç")
+        if c.isValid():
+            self.set(c.name())
+
+
 class FormDialog(QDialog):
     """Alan tanımlarından form kurar: (anahtar, etiket, tür, seçenekler/varsayılan)."""
 
@@ -511,6 +577,11 @@ class FormDialog(QDialog):
                 w = QDoubleSpinBox(decimals=3, minimum=-1e9, maximum=1e9, value=arg)
             elif kind == "check":
                 w = QCheckBox(checked=arg)
+            elif kind == "color":
+                w = ColorButton(arg)
+            elif kind == "lines":
+                w = QPlainTextEdit(arg)
+                w.setMaximumHeight(90)
             else:
                 w = QLineEdit(str(arg or ""))
             self.widgets[key] = w
@@ -536,74 +607,225 @@ class FormDialog(QDialog):
                 out[key] = w.value()
             elif isinstance(w, QCheckBox):
                 out[key] = w.isChecked()
+            elif isinstance(w, ColorButton):
+                out[key] = w.color
+            elif isinstance(w, QPlainTextEdit):
+                out[key] = w.toPlainText()
             else:
                 out[key] = w.text()
         return out
 
 
-class ColorButton(QPushButton):
-    def __init__(self, color):
-        super().__init__()
-        self.set(color)
-        self.clicked.connect(self._pick)
-
-    def set(self, color):
-        self.color = color
-        self.setText(color)
-        self.setStyleSheet(f"background:{color};color:{'#000' if QColor(color).lightness() > 130 else '#fff'};")
-
-    def _pick(self):
-        from PySide6.QtWidgets import QColorDialog
-        c = QColorDialog.getColor(QColor(self.color), self, "Renk seç")
-        if c.isValid():
-            self.set(c.name())
-
-
 class StyleDialog(QDialog):
+    """Sembol, sınıflandırma, etiket ve görünürlük ayarları. Değişiklikler apply() ile yazılır."""
+
     def __init__(self, parent, layer):
         super().__init__(parent)
         self.setWindowTitle(f"Görünüm: {layer.name}")
-        self.setMinimumWidth(380)
+        self.resize(480, 560)
         self.layer = layer
-        form = QFormLayout()
-        self.name = QLineEdit(layer.name)
-        form.addRow("Ad", self.name)
-        self.opacity = QDoubleSpinBox(minimum=0, maximum=100, decimals=0, value=layer.opacity * 100, suffix=" %")
-        form.addRow("Görünürlük", self.opacity)
         self.vector = layer.kind == "vector"
+        tabs = QTabWidget()
+        self._general(tabs)
         if self.vector:
-            self.color = ColorButton(layer.color)
-            self.width = QDoubleSpinBox(minimum=0, maximum=30, singleStep=0.5, decimals=1, value=layer.width)
-            self.size = QDoubleSpinBox(minimum=1, maximum=60, decimals=0, value=layer.size)
-            self.cat, self.label = QComboBox(), QComboBox()
-            self.cat.addItem("Tek renk", None)
-            self.label.addItem("Etiket yok", None)
-            for f in layer.fields:
-                self.cat.addItem(str(f), f)
-                self.label.addItem(str(f), f)
-            self.cat.setCurrentIndex(max(0, self.cat.findData(layer.cat_field)))
-            self.label.setCurrentIndex(max(0, self.label.findData(layer.label_field)))
-            form.addRow("Renk", self.color)
-            form.addRow("Çizgi kalınlığı", self.width)
-            if layer.geometry_name() in ("Nokta", "Karışık"):
-                form.addRow("Nokta boyutu", self.size)
-            form.addRow("Alana göre renklendir", self.cat)
-            form.addRow("Etiket", self.label)
+            self._symbols(tabs)
+            self._labels(tabs)
+        elif layer.raster and not layer.online:
+            self._raster(tabs)
         box = QVBoxLayout(self)
-        box.addLayout(form)
+        box.addWidget(tabs)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Ok).setText("Uygula")
         buttons.button(QDialogButtonBox.Cancel).setText("Vazgeç")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         box.addWidget(buttons)
+        if self.vector:
+            self._mode_changed()
+
+    @staticmethod
+    def _combo(items, current=None):
+        w = QComboBox()
+        for i in items:
+            text, data = i if isinstance(i, tuple) else (str(i), i)
+            w.addItem(text, data)
+        w.setCurrentIndex(max(0, w.findData(current)))
+        return w
+
+    def _page(self, tabs, title):
+        page = QWidget()
+        form = QFormLayout(page)
+        tabs.addTab(page, title)
+        return form
+
+    def _general(self, tabs):
+        l, form = self.layer, self._page(tabs, "Genel")
+        self.name = QLineEdit(l.name)
+        self.opacity = QDoubleSpinBox(minimum=0, maximum=100, decimals=0, value=l.opacity * 100, suffix=" %")
+        big = dict(minimum=0, maximum=1e9, decimals=0, singleStep=1000)
+        self.min_scale, self.max_scale = QDoubleSpinBox(**big, value=l.min_scale), QDoubleSpinBox(**big, value=l.max_scale)
+        form.addRow("Ad", self.name)
+        form.addRow("Görünürlük", self.opacity)
+        form.addRow("Bundan uzakta gizle 1:", self.min_scale)
+        form.addRow("Bundan yakında gizle 1:", self.max_scale)
+        form.addRow(QLabel("0: ölçek sınırı yok"))
+
+    def _symbols(self, tabs):
+        l, form = self.layer, self._page(tabs, "Sembol")
+        g = l.grad or {}
+        numeric = [f for f in l.fields if pd.api.types.is_numeric_dtype(l.gdf[f].dtype) and not pd.api.types.is_bool_dtype(l.gdf[f].dtype)]
+        modes = [("Tek sembol", "single")]
+        if l.fields:
+            modes.append(("Her değere ayrı renk", "category"))
+        if numeric:
+            modes.append(("Dereceli renk", "color"))
+            if l.geometry_name() in ("Nokta", "Çizgi"):
+                modes.append(("Dereceli boyut", "size"))
+        self.mode = self._combo(modes, "category" if l.cat_field else g.get("kind", "single"))
+        self.cat = self._combo(l.fields, l.cat_field)
+        self.field = self._combo(numeric, g.get("field"))
+        self.method = self._combo(symbology.METHODS, g.get("method"))
+        self.classes = QSpinBox(minimum=2, maximum=12, value=g.get("n", 5))
+        self.ramp = QComboBox()
+        for name in symbology.RAMPS:
+            self.ramp.addItem(ramp_icon(name), name, name)
+        self.ramp.setIconSize(QSize(90, 14))
+        self.ramp.setCurrentIndex(max(0, self.ramp.findData(g.get("ramp"))))
+        self.reverse = QCheckBox("Ters çevir", checked=g.get("reverse", False))
+        sizes = g.get("sizes") or [4, 24]
+        self.size0 = QDoubleSpinBox(minimum=1, maximum=100, decimals=1, value=sizes[0])
+        self.size1 = QDoubleSpinBox(minimum=1, maximum=100, decimals=1, value=sizes[-1])
+        self.color = ColorButton(l.color)
+        self.width = QDoubleSpinBox(minimum=0, maximum=30, singleStep=0.5, decimals=1, value=l.width)
+        self.line_style = self._combo(render.LINE_STYLES, l.line_style)
+        self.size = QDoubleSpinBox(minimum=1, maximum=60, decimals=0, value=l.size)
+        self.marker = self._combo(render.MARKERS, l.marker)
+        self.pattern = self._combo(render.PATTERNS, l.pattern)
+        self.fill = QDoubleSpinBox(minimum=0, maximum=100, decimals=0, value=l.fill * 100, suffix=" %")
+        kind = l.geometry_name()
+        self.rows = {}
+        for key, label, w, modes_, when in (
+                ("mode", "Gösterim", self.mode, None, True), ("cat", "Alan", self.cat, {"category"}, True),
+                ("field", "Sayısal alan", self.field, {"color", "size"}, True),
+                ("method", "Sınıflandırma", self.method, {"color", "size"}, True),
+                ("classes", "Sınıf sayısı", self.classes, {"color", "size"}, True),
+                ("ramp", "Renk rampası", self.ramp, {"color"}, True), ("reverse", "", self.reverse, {"color"}, True),
+                ("size0", "En küçük boyut", self.size0, {"size"}, True), ("size1", "En büyük boyut", self.size1, {"size"}, True),
+                ("color", "Renk", self.color, {"single", "size"}, True),
+                ("width", "Çizgi kalınlığı", self.width, None, kind != "Nokta"),
+                ("line", "Çizgi biçimi", self.line_style, None, kind != "Nokta"),
+                ("size", "Nokta boyutu", self.size, {"single", "category", "color"}, kind in ("Nokta", "Karışık")),
+                ("marker", "Nokta biçimi", self.marker, None, kind in ("Nokta", "Karışık")),
+                ("pattern", "Dolgu", self.pattern, None, kind in ("Alan", "Karışık")),
+                ("fill", "Dolgu yoğunluğu", self.fill, None, kind in ("Alan", "Karışık"))):
+            if when:
+                form.addRow(label, w)
+                self.rows[key] = (form, w, modes_)
+        self.values = QTableWidget(0, 2)
+        self.values.setHorizontalHeaderLabels(["Değer", "Renk"])
+        self.values.horizontalHeader().setStretchLastSection(True)
+        self.values.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.values.cellDoubleClicked.connect(self._recolor)
+        form.addRow(self.values)
+        self.cats = [list(c) for c in l.cats]
+        self._fill_values()
+        self.cat.currentIndexChanged.connect(self._new_categories)
+        self.mode.currentIndexChanged.connect(self._mode_changed)
+
+    def _mode_changed(self, *_):
+        mode = self.mode.currentData()
+        for form, w, modes in self.rows.values():
+            form.setRowVisible(w, modes is None or mode in modes)
+        self.values.setVisible(mode == "category")
+        if mode == "category" and not self.cats:
+            self._new_categories()
+
+    def _new_categories(self, *_):
+        twin = self.layer.snapshot()
+        twin.categorize(self.cat.currentData())
+        self.cats = twin.cats
+        self._fill_values()
+
+    def _fill_values(self):
+        self.values.setRowCount(len(self.cats))
+        for i, (v, c) in enumerate(self.cats):
+            self.values.setItem(i, 0, QTableWidgetItem(str(v)))
+            cell = QTableWidgetItem("çift tıkla")
+            cell.setBackground(QColor(c))
+            cell.setForeground(QColor("#000" if QColor(c).lightness() > 130 else "#fff"))
+            self.values.setItem(i, 1, cell)
+
+    def _recolor(self, row, _col):
+        c = QColorDialog.getColor(QColor(self.cats[row][1]), self, "Renk seç")
+        if c.isValid():
+            self.cats[row][1] = c.name()
+            self._fill_values()
+
+    def _labels(self, tabs):
+        l, form = self.layer, self._page(tabs, "Etiket")
+        self.label = self._combo([("Etiket yok", None), *[(str(f), f) for f in l.fields]], l.label_field)
+        self.label_expr = QLineEdit(l.label_expr, placeholderText='[ad] + " (" + metin([kat]) + ")"')
+        self.label_size = QDoubleSpinBox(minimum=5, maximum=72, decimals=0, value=l.label_size)
+        self.label_color = ColorButton(l.label_color)
+        form.addRow("Alan", self.label)
+        form.addRow("ya da ifade", self.label_expr)
+        form.addRow("Yazı boyu", self.label_size)
+        form.addRow("Renk", self.label_color)
+        form.addRow(QLabel(edit.HELP, wordWrap=True))
+
+    def _raster(self, tabs):
+        l, form = self.layer, self._page(tabs, "Renk")
+        bands, limits = l.raster_stretch()
+        self.single = len(bands) == 1
+        if not self.single:
+            form.addRow(QLabel("Çok bantlı görüntü: ilk üç bant kırmızı, yeşil ve mavi olarak gösterilir."))
+            return
+        self.ramp = QComboBox()
+        for name in symbology.RAMPS:
+            self.ramp.addItem(ramp_icon(name), name, name)
+        self.ramp.setIconSize(QSize(90, 14))
+        self.ramp.setCurrentIndex(max(0, self.ramp.findData(l.raster_ramp)))
+        self.reverse = QCheckBox("Ters çevir", checked=l.raster_reverse)
+        big = dict(minimum=-1e12, maximum=1e12, decimals=3)
+        self.low, self.high = QDoubleSpinBox(**big, value=limits[0][0]), QDoubleSpinBox(**big, value=limits[0][1])
+        form.addRow("Renk rampası", self.ramp)
+        form.addRow("", self.reverse)
+        form.addRow("En düşük değer", self.low)
+        form.addRow("En yüksek değer", self.high)
 
     def apply(self):
         l = self.layer
+        if self.vector:
+            text = self.label_expr.text().strip()
+            if text:
+                edit.evaluate(l.gdf.iloc[:50], text)  # hatalı ifade kaydedilmesin
+            mode = self.mode.currentData()
+            if mode in ("color", "size"):
+                l.graduate(self.field.currentData(), mode, self.method.currentData(), self.classes.value(),
+                           self.ramp.currentData(), self.reverse.isChecked(), (self.size0.value(), self.size1.value()))
+            else:
+                l.grad = None
+                l.cat_field = self.cat.currentData() if mode == "category" else None
+                l.cats = self.cats if mode == "category" else []
+            l.color, l.width, l.size = self.color.color, self.width.value(), self.size.value()
+            l.line_style, l.marker, l.pattern = (w.currentData() for w in (self.line_style, self.marker, self.pattern))
+            l.fill = self.fill.value() / 100
+            l.label_field, l.label_expr = self.label.currentData(), text
+            l.label_size, l.label_color = int(self.label_size.value()), self.label_color.color
+        elif l.raster and not l.online and self.single:
+            if self.high.value() <= self.low.value():
+                raise core.PaftaError("En yüksek değer en düşükten büyük olmalı.")
+            l.raster_ramp, l.raster_reverse = self.ramp.currentData(), self.reverse.isChecked()
+            l.stretch = [[1], [[self.low.value(), self.high.value()]]]
         l.name = self.name.text().strip() or l.name
         l.opacity = self.opacity.value() / 100
-        if self.vector:
-            l.color, l.width, l.size = self.color.color, self.width.value(), self.size.value()
-            l.label_field = self.label.currentData()
-            if self.cat.currentData() != l.cat_field:
-                l.categorize(self.cat.currentData())
+        l.min_scale, l.max_scale = self.min_scale.value(), self.max_scale.value()
+
+
+def ramp_icon(name):
+    rgb = symbology.ramp_colors(name, 90)
+    img = QImage(90, 14, QImage.Format_RGB32)
+    for x, c in enumerate(rgb):
+        for y in range(14):
+            img.setPixelColor(x, y, QColor(*map(int, c)))
+    return QIcon(QPixmap.fromImage(img))
