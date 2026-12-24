@@ -2,7 +2,9 @@
 
 Ağ metre birimli bir sistemde kurulur; uzunluklar elipsoit üzerindendir. Sonuçlar yol katmanının sistemine çevrilir."""
 import itertools
+import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 import geopandas as gpd
 import numpy as np
@@ -298,6 +300,8 @@ class Graph:
         """Kaynaklardan hedeflere maliyetler. Ulaşılamayan: sonsuz."""
         if len(src) * len(dst) > MAX_PAIRS:
             raise PaftaError(f"{len(src):,} × {len(dst):,} eşleşme çok büyük. Nokta sayısını azalt.".replace(",", "."))
+        if len(dst) < len(src):     # arama sayısı az olan taraftan yapılır
+            return self.table(dst, src, limit, not reverse).T
         out = np.full((len(src), len(dst)), np.inf)
         ok, good = np.flatnonzero(src >= 0), dst >= 0
         size = max(1, int(8_000_000 // max(self.n, 1)))
@@ -307,9 +311,9 @@ class Graph:
             out[np.ix_(some, good)] = d[:, dst[good]]
         return out
 
-    def paths(self, a, targets, reverse=False):
+    def paths(self, a, targets, reverse=False, limit=np.inf):
         """a düğümünden hedeflere giden yollar: (parça, ters mi) dizileri. `reverse`: hedeflerden a'ya."""
-        d, prev = dijkstra(self.matrix(reverse), indices=a, return_predecessors=True)
+        d, prev = dijkstra(self.matrix(reverse), indices=a, return_predecessors=True, limit=limit)
         out = []
         for t in targets:
             if t < 0 or not np.isfinite(d[t]):
@@ -565,6 +569,16 @@ def _reached(g, d, limit, reverse):
     return geom[line]
 
 
+def _around(roads, width):
+    """Yolların çevresindeki alan. Komşu yollar parça parça, aynı anda birleştirilir."""
+    order = np.argsort(shapely.get_coordinates(shapely.centroid(roads))[:, 0], kind="stable")
+    parts = np.array_split(shapely.buffer(roads[order], width, quad_segs=4), min(os.cpu_count() or 1, len(roads) // 500 + 1))
+    if len(parts) == 1:
+        return shapely.union_all(parts[0])
+    with ThreadPoolExecutor(len(parts)) as pool:
+        return shapely.union_all(list(pool.map(shapely.union_all, parts)))
+
+
 def service_area(net, places, names, breaks, snap=500.0, width=50.0, reverse=False, rings=True, merge=False, holes=True):
     """Hizmet alanları (alan) ve ulaşılan yollar (çizgi)."""
     if width <= 0:
@@ -582,7 +596,14 @@ def service_area(net, places, names, breaks, snap=500.0, width=50.0, reverse=Fal
             roads = _reached(g, d, top, reverse)
             if not len(roads):
                 roads = np.array([shapely.LineString([p, p]) for p in shapely.get_coordinates(pts)[:1]], object)
-            area = shapely.union_all(shapely.buffer(roads, width, quad_segs=4))
+            fresh = roads
+            if inner is not None:       # iç halkanın bütünüyle örttüğü yolları yeniden birleştirmeye gerek yok
+                safe = inner.buffer(-1.01 * width)
+                shapely.prepare(safe)
+                fresh = roads[~shapely.covers(safe, roads)]
+            area = _around(fresh, width) if len(fresh) else inner
+            if inner is not None:
+                area = area.union(inner)
             if holes:       # yol ağının içinde kalan boşluklar da hizmet alanıdır
                 area = shapely.union_all([shapely.Polygon(p.exterior) for p in shapely.get_parts(area)])
             shown = area.difference(inner) if rings and inner is not None else area
@@ -604,18 +625,28 @@ def closest(net, events, event_names, places, place_names, count=1, limit=0.0, s
     g, (a, b) = net.graph(p, q, snap=snap)
     _need(b, place_names, "Bu tesisler", snap)
     c = g.table(a, b, limit if limit > 0 else np.inf, reverse=from_place)
-    rows, shapes = [], []
-    for i in range(len(p)):
-        order = np.argsort(c[i], kind="stable")[:count]
-        order = [j for j in order if np.isfinite(c[i, j])]
-        if not order:
-            continue
-        for rank, (j, path) in enumerate(zip(order, g.paths(a[i], b[order], reverse=from_place)), 1):
-            metres, minutes = g.sums(path) if len(path) else (0.0, 0.0)
-            rows.append((event_names[i], place_names[j], rank, metres, minutes))
-            shapes.append(g.line(path, shapely.get_coordinates(p[i])[0]))
-    if not rows:
+    pairs = [(i, int(j), rank) for i in range(len(p)) for rank, j in enumerate(np.argsort(c[i], kind="stable")[:count], 1)
+             if np.isfinite(c[i, j])]
+    if not pairs:
         raise PaftaError("Hiçbir olaya sınır içinde ulaşılamadı.")
+    # Yollar, sayısı az olan taraftan aranır: bir arama o noktanın bütün eşlerini verir.
+    side = 1 if len({j for _, j, _ in pairs}) < len({i for i, _, _ in pairs}) else 0
+    groups, paths = {}, {}
+    for i, j, _ in pairs:
+        groups.setdefault((i, j)[side], []).append((i, j))
+    for one, some in groups.items():
+        top = max(c[i, j] for i, j in some) * (1 + 1e-9) + 1e-6
+        if side:
+            found = g.paths(b[one], [a[i] for i, _ in some], not from_place, top)
+        else:
+            found = g.paths(a[one], [b[j] for _, j in some], from_place, top)
+        paths.update(zip(some, found))
+    rows, shapes = [], []
+    for i, j, rank in pairs:
+        path = paths[i, j]
+        metres, minutes = g.sums(path) if len(path) else (0.0, 0.0)
+        rows.append((event_names[i], place_names[j], rank, metres, minutes))
+        shapes.append(g.line(path, shapely.get_coordinates(p[i])[0]))
     out = _frame(net, pd.DataFrame(rows, columns=["olay", "tesis", "yakınlık", "mesafe_m", "süre_dk"]), shapes)
     return out, [event_names[i] for i in range(len(p)) if not np.isfinite(c[i]).any()]
 

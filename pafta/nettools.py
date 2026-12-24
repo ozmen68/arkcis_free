@@ -2,8 +2,17 @@
 import geopandas as gpd
 import pandas as pd
 
-from . import geocode, network, territory
+from . import geocode, network, symbology, territory
 from .core import Layer, PaftaError
+
+
+# Bu adları taşıyan alanlar formda ve rota panelinde hazır seçilir
+GUESS = {"speed": ("hız", "hiz", "maxspeed", "speed", "kmh"), "oneway": ("yön", "yon", "oneway", "tek_yon", "tekyon", "tek yön"),
+         "name": ("ad", "adi", "adı", "name", "yol_adi", "yol_adı", "yol adı", "street")}
+
+
+def guess(key, names):
+    return next((n for g in GUESS.get(key, ()) for n in names if n.lower() == g), None)
 
 
 def _choices(d):
@@ -15,7 +24,7 @@ NET = [("net", "Yol katmanı", "roads", None), ("cost", "Ölçüt", "choice", _c
        ("oneway", "Tek yön alanı", "field:net", "Yok"), ("join", "Yollar nerede bağlanır", "choice", _choices(network.JOINS)),
        ("barriers", "Engeller", "vector", "Yok"), ("snap", "Noktanın yola en fazla uzaklığı (m)", "number", 500.0)]
 WAY = ("Tek yön alanında F, FT, yes, 1 çizim yönünü; T, TF, -1 ters yönü gösterir. Diğer değerler iki yönlüdür. "
-       "Kavşaklarda dönüş yasağı ve trafik hesaba katılmaz.")
+       "Kavşaklarda dönüş yasağı ve trafik hesaba katılmaz. Seçim ne olursa olsun ağ bütün yollardan kurulur.")
 ORDER = {"Verilen sırada": "given", "Verilen sırada, başa dön": "given_return", "En iyi sıra (ilk durak sabit)": "free",
          "En iyi sıra (ilk ve son sabit)": "last", "En iyi sıra, başa dön": "return"}
 TOWARD = {"Tesisten dışarı": True, "Tesise doğru": False}
@@ -50,8 +59,10 @@ def _route(v):
 def _service(v):
     area, roads = network.service_area(build(v), v["places"].subset(), _names(v, "places", "pname"), network.breaks_of(v["breaks"]),
                                        v["snap"], v["width"], not v["way"], v["rings"], v["merge"])
-    area = Layer("Hizmet alanı", area)
-    area.opacity = 0.6
+    ranges = list(dict.fromkeys(area.sort_values("üst_sınır")["aralık"]))
+    area = Layer("Hizmet alanı", area.sort_values("üst_sınır", ascending=False))     # küçük sınır üstte çizilir
+    area.opacity, area.cat_field = 0.7, "aralık"
+    area.cats = [[r, c] for r, c in zip(ranges, symbology.ramp_hex("Mavi", len(ranges) + 1, True))]
     roads = Layer("Ulaşılan yollar", roads)
     roads.visible = False
     return [area, roads]
@@ -119,6 +130,7 @@ def _design(v):
     zones, members = territory.design(v["a"].subset(), v["field"], v["count"])
     zones = Layer("Bölgeler", zones)
     zones.label_field = "bölge"
+    zones.categorize("bölge")
     return [Layer("Bölge üyeleri", members), zones]
 
 

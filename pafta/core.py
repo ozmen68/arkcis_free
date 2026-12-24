@@ -17,12 +17,12 @@ import shapely
 from pyproj import CRS, Geod, Transformer
 from rasterio.enums import Resampling
 
-from . import symbology
+from . import osm, symbology
 
 PALETTE = ["#2a78b5", "#e07b39", "#3f9b62", "#b5485d", "#7a62b3", "#b59a2a",
            "#2f9c9c", "#8c5a3c", "#d060a0", "#5b6b7a", "#7fae2e", "#4650a8"]
 RASTER_EXT = {".tif", ".tiff", ".img", ".jp2", ".vrt", ".asc", ".dem", ".hgt", ".png", ".jpg", ".jpeg"}
-VECTOR_EXT = {".shp", ".gpkg", ".geojson", ".json", ".kml", ".dxf", ".gml", ".fgb", ".csv", ".gdb"}
+VECTOR_EXT = {".shp", ".gpkg", ".geojson", ".json", ".kml", ".dxf", ".gml", ".fgb", ".csv", ".gdb", ".osm", ".pbf"}
 EXPORT_DRIVERS = {".gpkg": "GPKG", ".shp": "ESRI Shapefile", ".geojson": "GeoJSON", ".json": "GeoJSON",
                   ".gdb": "OpenFileGDB", ".csv": "CSV"}
 MAX_CATEGORIES = 30
@@ -335,7 +335,10 @@ def to_float(text):
 # --- açma ve kaydetme ----------------------------------------------------
 def list_sublayers(path):
     try:
-        return [(str(n), t) for n, t in pyogrio.list_layers(path)]
+        found = [(str(n), t) for n, t in pyogrio.list_layers(path)]
+        if Path(path).suffix.lower() in osm.EXT:
+            return [(osm.ROADS, "LineString"), (osm.ADDRESSES, "Point"), *found]
+        return found
     except Exception as exc:
         raise PaftaError(f"Dosya açılamadı: {Path(path).name}\n{exc}") from exc
 
@@ -365,7 +368,12 @@ def open_vector(path, sublayer=None) -> Layer:
         opts["encoding"] = enc
     try:
         stamp = source_stamp(path)
-        layer = layer_from_source(path, name, **opts)
+        if Path(path).suffix.lower() in osm.EXT and (sublayer or osm.ROADS) in osm.READ:
+            layer = Layer(f"{Path(path).name.split('.')[0]} - {sublayer or osm.ROADS}", osm.READ[sublayer or osm.ROADS](path),
+                          geom_type="Point" if sublayer == osm.ADDRESSES else "LineString")
+            layer.attribution = "© OpenStreetMap katkıcıları"
+        else:
+            layer = layer_from_source(path, name, **opts)
     except Exception as exc:
         raise PaftaError(f"Veri okunamadı: {Path(path).name}\n{exc}") from exc
     layer.path, layer.sublayer, layer.stamp, layer.dirty = path, sublayer, stamp, False

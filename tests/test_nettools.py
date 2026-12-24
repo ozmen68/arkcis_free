@@ -122,3 +122,12 @@ def test_route_panel_by_clicking(win, data):  # noqa: F811
     assert win.canvas.stops == [] and win.canvas.track == []
     data["yol"].gdf = data["yol"].gdf.iloc[:1]                  # veri değişince ağ yeniden kurulur
     click(0, 0)
+
+
+def test_forms_and_styles_come_ready(win, data):  # noqa: F811
+    from pafta.toolui import ToolForm
+    data["yol"].gdf = data["yol"].gdf.assign(hız=50.0, yön="B")
+    v = ToolForm(win, tools.get("net_route"), win.layers).values()
+    assert (v["speed"], v["oneway"], v["name"]) == ("hız", "yön", "ad")
+    area, _ = tools.execute("net_service", {"net": data["yol"], "places": data["b"], "cost": "Mesafe (m)", "breaks": "100; 200; 300"})
+    assert [c[0] for c in area.cats] == ["0 - 100 m", "100 - 200 m", "200 - 300 m"] and len({c[1] for c in area.cats}) == 3

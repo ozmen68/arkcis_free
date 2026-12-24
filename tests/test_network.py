@@ -281,3 +281,13 @@ def test_random_network_matches_simple_dijkstra():
             line = g.line(p)
             assert line.length == pytest.approx(d[i, j], rel=1e-3)
             assert line.coords[0] == pytest.approx((X + xy[i][0], Y + xy[i][1]))
+
+
+def test_service_area_shortcut_gives_the_same_area():
+    """Halka halka hesap, her sınırı tek başına hesaplamakla aynı alanı verir."""
+    net = nw.Network(grid(12), "length")
+    for holes in (True, False):
+        many, _ = nw.service_area(net, pts((320, 510)), ["t"], [150, 400, 700], width=20, rings=False, holes=holes)
+        for top, got in zip((150, 400, 700), many.geometry):
+            alone = nw.service_area(net, pts((320, 510)), ["t"], [top], width=20, rings=False, holes=holes)[0].geometry[0]
+            assert got.symmetric_difference(alone).area < 1

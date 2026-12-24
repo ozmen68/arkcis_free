@@ -12,9 +12,6 @@ from . import nettools, network
 from .core import Layer, PaftaError
 from .widgets import NumberBox
 
-GUESS = {"speed": ("maxspeed", "hiz", "hız", "speed", "kmh"), "oneway": ("oneway", "tek_yon", "tekyon", "tek yön", "yon", "yön"),
-         "name": ("name", "ad", "adi", "adı", "yol_adi", "yol_adı", "yol adı", "street")}
-
 
 def distance_text(m):
     return f"{m / 1000:.1f} km".replace(".", ",") if m >= 1000 else f"{m:.0f} m"
@@ -33,7 +30,7 @@ class RoutePanel(QWidget):
         self.roads, self.cost = QComboBox(), QComboBox()
         for text, value in network.COSTS.items():
             self.cost.addItem(text, value)
-        self.fields = {k: QComboBox() for k in GUESS}
+        self.fields = {k: QComboBox() for k in nettools.GUESS}
         self.default = NumberBox(50)
         self.order = QComboBox()
         for text, value in nettools.ORDER.items():
@@ -92,8 +89,8 @@ class RoutePanel(QWidget):
             w.addItem("Yok", None)
             for n in names:
                 w.addItem(n, n)
-            guess = next((n for g in GUESS[k] for n in names if n.lower() == g), None)
-            w.setCurrentIndex(max(0, w.findData(guess)) if guess else 0)
+            guess = nettools.guess(k, names)
+            w.setCurrentIndex(w.findData(guess) if guess else 0)
 
     def add_stop(self, x, y):
         """x, y: etkin haritanın sisteminde."""

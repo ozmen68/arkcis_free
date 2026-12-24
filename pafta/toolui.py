@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QHBoxLayo
                                QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QSplitter, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
-from . import core, script, tools
+from . import core, nettools, script, tools
 from .widgets import FormDialog
 
 VECTOR_FILTER = "GeoPackage (*.gpkg);;Shapefile (*.shp);;GeoJSON (*.geojson);;Dosya veritabanı (*.gdb);;CSV (*.csv)"
@@ -97,6 +97,8 @@ class ToolForm(FormDialog):
                 w.addItem(arg, None)
             for f in tools.field_names(layer, kind) if layer else []:
                 w.addItem(f, f)
+            if parent == "net" and layer:       # hız, tek yön ve yol adı alanları tanınıyorsa hazır gelir
+                w.setCurrentIndex(max(0, w.findData(nettools.guess(key, tools.field_names(layer, kind)))))
 
     def _preset(self, preset):
         order = sorted(preset, key=lambda k: (self.tool.param(k) or ("", "", ""))[2] not in tools.LAYERS)

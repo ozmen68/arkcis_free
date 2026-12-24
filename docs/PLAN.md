@@ -20,8 +20,8 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 5. Raster ve arazi (Spatial Analyst) | Raster hesaplama, eğim, bakı, gölgeleme, eşyükselti, enterpolasyon, hidroloji, maliyet uzaklığı, yoğunluk | Hazır (0.5) |
 | 6. Otomasyon | Araç kutusu, model kurucu, Python penceresi, toplu işlem, eklenti sistemi | Hazır (0.6) |
 | 7. Görüntü (Image Analyst, Reality) | Bant işlemleri, sınıflandırma, coğrafi referanslama, ortofoto, derin öğrenme | Hazır (0.7) |
-| 8. Ağ ve konum (Network Analyst, StreetMap, Business Analyst, Territory Design) | Rota, hizmet alanı, tesis yerleştirme, adres eşleme, bölge tasarımı | Sırada |
-| 9. 3B (3D Analyst) | 3B sahne, TIN, LiDAR, görünürlük, hacim | |
+| 8. Ağ ve konum (Network Analyst, StreetMap, Business Analyst, Territory Design) | Rota, hizmet alanı, tesis yerleştirme, adres eşleme, bölge tasarımı, OpenStreetMap dosyaları | Hazır (0.8) |
+| 9. 3B (3D Analyst) | 3B sahne, TIN, LiDAR, görünürlük, hacim | Sırada |
 | 10. İstatistik (Geostatistical Analyst) | Kriging, mekânsal istatistik, kümeleme, zaman ve grafikler | |
 | 11. Paylaşım ve iş akışı (Publisher, Data Interoperability, Data Reviewer, Workflow Manager) | Harita paketi, web yayını, veri dönüştürme, kalite denetimi, iş akışı | |
 | 12. Sektör araçları (Indoors, Aviation, Maritime, Bathymetry, Linear Referencing, Topographic Mapping) | Bina içi, havacılık, denizcilik, batimetri, doğrusal referans, topoğrafik üretim | |
@@ -36,6 +36,8 @@ Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pr
 - `.gdb` içindeki 3B multipatch katmanlar henüz açılmaz (9. aşama).
 - Drone fotoğraflarından ortofoto ve 3B model üretimi (fotogrametri) yoktur; ArcGIS Reality karşılığı 9. aşamada ele alınacak. RPC katsayılı uydu görüntüsü ve denetim noktalı görüntü desteklenir.
 - Derin öğrenme yalnızca hazır bir ONNX bölütleme modelini çalıştırır; model eğitmez, nesne algılama modellerini açmaz.
+- Rotada kavşaklardaki dönüş yasakları, canlı trafik, saat aralığı ve toplu taşıma hesaba katılmaz. Araç planı tek depoyla ve en fazla 400 siparişle çalışır.
+- Türkiye için hazır adres veritabanı yoktur; adres eşleme senin yer verinle, OpenStreetMap adresleriyle ya da çevrimiçi sunucuyla yapılır.
 - Modellerde döngü ve koşullu dal yoktur; bunlar Python betiğiyle yapılır.
 - Python penceresi, o sırada süren tek bir uzun hesabı yarıda kesemez; hesap bitince durur.
 

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QF
                                QTabBar, QTextBrowser, QToolBar, QVBoxLayout, QWidget)
 from html import escape
 
-from . import __version__, core, edit, gdb, imagery, online, postgis, render, topology
+from . import __version__, core, edit, gdb, imagery, online, osm, postgis, render, topology
 from . import layout as lay
 from . import model as mdl
 from . import raster, script, tools
@@ -1934,6 +1934,14 @@ def self_test():
         assert len(imagery.segment(image, 40))
         imagery.georeference(image, tmp / "g.tif", [[0, 0], [20, 0], [0, 20], [20, 20]], [[0, 20], [20, 21], [0, 0], [20, 0]], win.crs,
                              "ince levha (esnek)")
+        for name, more in (("route", {"stops": "pts", "mode": "return"}), ("service", {"places": "pts", "breaks": "1; 2"}),
+                           ("allocate", {"demand": "pts", "sites": "pts2", "goal": "cover", "count": 1, "limit": 5})):
+            line = core.Layer("yol", gpd.GeoDataFrame({"ad": ["Uzun Cadde"]}, geometry=[shapely.LineString([(5e5, 44e5), (5e5 + 900, 44e5)])], crs=5254))
+            dots = {"pts": pts.head(3), "pts2": pts.tail(2)}
+            assert tools.execute("net_" + name, {"net": line, **{k: core.Layer(v, dots[v]) if v in dots else v for k, v in more.items()}})
+        (tmp / "k.osm").write_text('<osm version="0.6"><node id="1" lat="39.9" lon="32.8" version="1"/><node id="2" lat="39.9" lon="32.81" version="1"/>'
+                                   '<way id="3" version="1"><nd ref="1"/><nd ref="2"/><tag k="highway" v="primary"/></way></osm>')
+        assert core.open_vector(tmp / "k.osm", osm.ROADS).gdf["hız"][0] == 70
         import psycopg
         assert psycopg.pq.__impl__ == "binary"
         win.canvas.stop()
