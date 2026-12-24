@@ -1,7 +1,8 @@
 """Sektör menüsündeki araçların tanımları. Biçim nettools.py ile aynıdır."""
 import geopandas as gpd
+import numpy as np
 
-from . import linear
+from . import aviation, linear, topo
 from .core import Layer, PaftaError
 
 
@@ -67,6 +68,79 @@ def _dissolve(v):
     return _table(f"{v['table'].name} - birleşik", linear.dissolve(v["table"].subset(), (v["id"], v["from"], v["to"]), v["by"]))
 
 
+# --- havacılık
+def _runway(v):
+    return aviation.Runway(v["runway"].subset(), v["z0"], v["z1"], v["kind"], v["code"])
+
+
+def _ols(v):
+    out = Layer("Engel sınırlama yüzeyleri", _runway(v).surfaces())
+    out.cat_field, out.opacity, out.width = "yüzey", 0.6, 0.3
+    out.cats = [["Konik", "#c9d6e2"], ["İç yatay", "#9fb8cc"], ["Geçiş", "#e8b04b"], ["Yaklaşma 1", "#2b6cb0"], ["Yaklaşma 2", "#2b6cb0"],
+                ["Kalkış 1", "#7fa88b"], ["Kalkış 2", "#7fa88b"], ["Pist şeridi", "#4a5560"]]
+    return out
+
+
+def _obstacles(v):
+    layer = v["layer"]
+    g = layer.subset()
+    top = linear.numbers(g, v["ground"], "Zemin kotu") if v["ground"] else np.zeros(len(g))
+    if v["height"]:
+        top = top + linear.numbers(g, v["height"], "Yükseklik")
+    elif not v["ground"]:
+        raise PaftaError("Zemin kotu ya da yükseklik alanlarından en az birini seç.")
+    data, left = aviation.check(_runway(v), g, top)
+    n = int((data["durum"] == "Engel").sum())
+    out = Layer(f"{layer.name} - engel denetimi ({n} engel" + (f", {left} kayıtta kot yok)" if left else ")"), data)
+    out.cat_field, out.size = "durum", 10.0
+    out.cats = [["Engel", "#d7301f"], ["Uygun", "#2e8b57"], ["Dışında", "#9aa3ab"]]
+    return out
+
+
+# --- topoğrafik üretim
+def _sheets(v):
+    datum = topo.DATUMS[v["datum"]]
+    if v["name"].strip():
+        import pandas as pd
+        g = pd.concat([topo.sheet(n, datum) for n in v["name"].replace(";", ",").split(",") if n.strip()], ignore_index=True)
+    elif v["area"] is None:
+        raise PaftaError("Bir katman seç ya da pafta adı yaz.")
+    else:
+        g = topo.index(v["area"].subset(), v["scale"], datum)
+    out = Layer("Paftalar", g)
+    out.label_field, out.opacity = "pafta", 0.35
+    return out
+
+
+def _grid(v):
+    layer = v["area"]
+    degrees = v["kind"] == "degree"
+    g = topo.grid(layer.subset(), v["step"] / 60 if degrees else v["step"], layer.crs, degrees)
+    out = Layer("Coğrafi ağ" if degrees else "Kilometre gridi", g)
+    out.color, out.width, out.label_field = "#5b6b7b", 1.0, "etiket"
+    return out
+
+
+def _coverage(v):
+    return topo.coverage(v["layer"].subset(), v["tolerance"])
+
+
+def _smooth(v):
+    return topo.smooth(v["layer"].subset(), v["times"])
+
+
+def _buildings(v):
+    return topo.buildings(v["layer"].subset(), v["near"], v["least"], v["tolerance"])
+
+
+def _thin(v):
+    g, n = topo.thin(v["layer"].subset(), v["least"])
+    return Layer(f"{v['layer'].name} - seyreltilmiş ({n} çizgi atıldı)", g)
+
+
+RUNWAY = [("runway", "Pist ekseni (tek çizgi)", "roads", None), ("z0", "Çizginin başındaki eşik kotu (m)", "number", 0.0), ("z1", "Çizginin sonundaki eşik kotu (m)", "number", 0.0),
+          ("kind", "Pist türü", "choice", [(k, k) for k in aviation.RULES]), ("code", "Kod numarası", "choice", [(str(k), k) for k in (4, 3, 2, 1)])]
+OLS = "ICAO Ek 14, Cilt I'in 2030 öncesi ölçüleri kullanılır. Resmî iş için SHGM'nin güncel yayınıyla karşılaştır. "
 ROUTES = [("routes", "Ölçülü yol katmanı", "roads", None), ("id", "Yol adı alanı", "field:routes", None)]
 SPAN = (("Başlangıç ölçüsü", None), ("Bitiş ölçüsü", None))
 
@@ -97,4 +171,20 @@ TOOLS = {
     "route_dissolve": ("Doğrusal referans", "Olayları birleştir", "Aynı değeri taşıyan, uç uca ya da üst üste gelen aralıkları tek satır yapar.",
                        [("table", "Olay tablosu", "table", None), ("id", "Yol adı alanı", "field:table", None), ("from", SPAN[0][0], "number_field:table", None),
                         ("to", SPAN[1][0], "number_field:table", None), ("by", "Aynı olması gereken alanlar", "fields_any:table", None)], _dissolve),
+    "ols": ("Havacılık", "Engel sınırlama yüzeyleri", OLS + "Yüzeyler 3B sahnede kendi kotunda görünür.", RUNWAY, _ols),
+    "ols_check": ("Havacılık", "Engel denetimi", OLS + "Bina, direk ve ağaçların yüzeyleri ne kadar aştığını hesaplar.",
+                  [*RUNWAY, ("layer", "Engeller", "vector", None), ("ground", "Zemin kotu alanı", "number_field:layer", "Yok"),
+                   ("height", "Yükseklik alanı", "number_field:layer", "Yok")], _obstacles),
+    "sheets": ("Topoğrafik üretim", "Pafta bölümlemesi", "Seçilen alana değen Türkiye paftalarını adlarıyla çizer. Ad yazarsan (I29-a1 gibi) o paftayı bulur. Seri pafta çıktısında kullanılabilir.",
+               [("area", "Alan", "vector", "Yok"), ("scale", "Ölçek", "choice", [(f"1:{s:,}".replace(",", "."), s) for s in (25_000, 100_000, 50_000, 10_000, 5_000, 2_000, 1_000)]),
+                ("name", "Pafta adı (virgülle ayır)", "text", ""), ("datum", "Datum", "choice", [(k, k) for k in topo.DATUMS])], _sheets),
+    "grid": ("Topoğrafik üretim", "Grid ve coğrafi ağ", "Haritanın üzerine etiketli kilometre gridi ya da enlem boylam ağı çizer.",
+             [("area", "Alan", "vector", None), ("kind", "Tür", "choice", [("Kilometre gridi", "metre"), ("Enlem ve boylam", "degree")]), ("step", "Aralık (m ya da dakika)", "number", 1000.0)], _grid),
+    "simplify": ("Genelleştirme", "Ortak sınırları koruyarak sadeleştir", "İl, ilçe ve parsel gibi bitişik alanlarda boşluk açmadan köşe azaltır.",
+                 [("layer", "Alan katmanı", "polygons", None), ("tolerance", "Tolerans (m)", "number", 10.0)], _coverage),
+    "smooth": ("Genelleştirme", "Yumuşat", "Çizgi ve alanların köşelerini yuvarlar.", [("layer", "Katman", "vector", None), ("times", "Yineleme (1-6)", "number", 2.0)], _smooth),
+    "buildings": ("Genelleştirme", "Binaları genelleştir", "Yakın binaları birleştirir, küçükleri atar, ayrıntıyı azaltır.",
+                  [("layer", "Bina katmanı", "polygons", None), ("near", "Birleştirme uzaklığı (m)", "number", 10.0), ("least", "En küçük alan (m²)", "number", 25.0),
+                   ("tolerance", "Ayrıntı toleransı (m)", "number", 1.0)], _buildings),
+    "thin": ("Genelleştirme", "Kısa çıkmazları at", "Yol ya da dere ağını seyreltir; bağlantı bozulmaz.", [("layer", "Çizgi katmanı", "roads", None), ("least", "En kısa uzunluk (m)", "number", 100.0)], _thin),
 }

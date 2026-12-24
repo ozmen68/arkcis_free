@@ -30,3 +30,25 @@ def test_linear_tools_work_together():
     assert len(run("route_overlay", a=a, aid="y", a0="s", a1="e", b=a, bid="y", b0="s", b1="e")[0].gdf) == 1
     with pytest.raises(PaftaError, match="dosyadan"):
         run("route_read", lines=road, id="ad")
+
+
+def test_aviation_tools():
+    axis = core.Layer("pist", lines([(0, 0), (3000, 0)]))
+    s = run("ols", runway=axis, z0=100, z1=100, kind="Hassas yaklaşma", code=4)[0]
+    assert s.gdf.geometry.has_z.all() and s.cat_field == "yüzey"
+    o = core.Layer("direk", gpd.GeoDataFrame({"z": [100.0, 100], "h": [10.0, 60]}, geometry=lines([(1500, 500), (1501, 500)], [(1500, 900), (1501, 900)]).centroid, crs=5254))
+    out = run("ols_check", runway=axis, z0=100, z1=100, layer=o, ground="z", height="h")[0]
+    assert out.gdf["durum"].tolist() == ["Uygun", "Engel"] and "1 engel" in out.name
+    with pytest.raises(PaftaError, match="en az birini"):
+        run("ols_check", runway=axis, layer=o)
+
+
+def test_topographic_tools():
+    road = core.Layer("yol", lines([(0, 0), (3000, 0), (3000, 4000)]))
+    s = run("sheets", area=road, scale="1:5.000")[0]
+    assert len(s.gdf) > 2 and s.label_field == "pafta"
+    assert run("sheets", name="I29-a1, G42")[0].gdf["ölçek"].tolist() == [25000, 100000]
+    assert len(run("grid", area=road)[0].gdf) == 9 and run("grid", area=road, kind="degree", step=1)[0].crs.is_geographic
+    assert len(run("smooth", layer=road)[0].gdf) == 1
+    with pytest.raises(PaftaError):
+        run("sheets")
