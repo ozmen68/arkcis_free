@@ -15,10 +15,11 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QF
                                QTabBar, QTextBrowser, QToolBar, QVBoxLayout, QWidget)
 from html import escape
 
-from . import __version__, core, edit, gdb, online, postgis, render, topology
+from . import __version__, core, edit, gdb, imagery, online, postgis, render, topology
 from . import layout as lay
 from . import model as mdl
 from . import raster, script, tools
+from .georefui import GeorefWindow
 from .layoutui import LayoutWindow
 from .modelui import ModelWindow
 from .toolui import BatchDialog, History, PluginDialog, PythonPanel, Toolbox, ToolForm
@@ -263,10 +264,14 @@ class MainWindow(QMainWindow):
 
         m = self.menuBar().addMenu("Raster")
         groups = {}
-        for t in [t for t in tools.ALL.values() if t.group.startswith("Raster: ")]:
-            if t.group not in groups:
-                groups[t.group] = m.addMenu(t.group.removeprefix("Raster: "))
-            act(groups[t.group], t.title + "…", lambda k=t.id: self.run_tool(k))
+        for family in ("Raster", "Görüntü"):
+            if family == "Görüntü":
+                m = self.menuBar().addMenu(family)
+                act(m, "Coğrafi referansla…", self.georeference)
+            for t in [t for t in tools.ALL.values() if t.group.startswith(family + ": ")]:
+                if t.group not in groups:
+                    groups[t.group] = m.addMenu(t.group.removeprefix(family + ": "))
+                act(groups[t.group], t.title + "…", lambda k=t.id: self.run_tool(k))
 
         m = self.menuBar().addMenu("Harita")
         act(m, "Yeni harita…", self.new_map)
@@ -1380,6 +1385,12 @@ class MainWindow(QMainWindow):
     def identify(self, x, y, tol):
         parts = []
         for layer in self.layers:
+            if layer.visible and layer.raster and not layer.online:
+                found = self._try(core.raster_values, layer, x, y, self.crs)[1]
+                if found:
+                    rows = "".join(f"<tr><td style='color:#5b6675;padding-right:10px'>{escape(n)}</td><td>{escape(v)}</td></tr>" for n, v in found)
+                    parts.append(f"<h4>{escape(layer.name)}</h4><table>{rows}</table>")
+                continue
             if not layer.visible or layer.kind != "vector":
                 continue
             arr, tree, _ = layer.geoms(self.crs)
@@ -1424,7 +1435,8 @@ class MainWindow(QMainWindow):
                     self, "Pafta", f"{Path(path).name} zaten var. Üzerine yazılsın mı?") != QMessageBox.Yes:
                 return None
         entry = {"tool": key, "time": time.strftime("%d.%m %H:%M"),
-                 "values": {k: {"layer": x.name} if isinstance(x, core.Layer) else x for k, x in v.items()}}
+                 "values": {k: [{"layer": l.name} for l in x] if isinstance(x, list) else
+                            {"layer": x.name} if isinstance(x, core.Layer) else x for k, x in v.items()}}
         if any(p[2] == "formula" for p in tool.params):
             entry["rasters"] = [l.name for l in rasters if f"[{l.name}" in v["text"]]
         start = time.monotonic()
@@ -1442,7 +1454,8 @@ class MainWindow(QMainWindow):
 
     def repeat_tool(self, entry):
         names = {l.name: l for l in self.layers}
-        preset = {k: names.get(v["layer"]) if isinstance(v, dict) else v for k, v in entry["values"].items()}
+        preset = {k: [names[x["layer"]] for x in v if x["layer"] in names] if isinstance(v, list) else
+                  names.get(v["layer"]) if isinstance(v, dict) else v for k, v in entry["values"].items()}
         self.run_tool(entry["tool"], {k: v for k, v in preset.items() if v is not None})
 
     def run_batch(self, key):
@@ -1467,6 +1480,22 @@ class MainWindow(QMainWindow):
             if failed:
                 self.error(f"{len(failed)} öğe işlenemedi:\n" + "\n".join(f"{n}: {t}" for n, t in failed[:15]))
         return self.run(f"{tool.title} çalışıyor…", lambda: tools.batch(key, values, dlg.key, items, folder, self.report), done)
+
+    def georeference(self):
+        """Seçili raster ya da dosyadan seçilen görüntü için denetim noktası penceresini açar."""
+        layer = self.current()
+        if layer is None or not tools.fits(layer, "raster"):
+            path, _ = QFileDialog.getOpenFileName(self, "Referanslanacak görüntü", "",
+                                                  "Görüntü (*.tif *.tiff *.jpg *.jpeg *.png *.bmp *.jp2 *.img);;Tüm dosyalar (*)")
+            if not path:
+                return None
+            layer = self._try(core.open_raster, path)[1]
+            if layer is None:
+                return None
+        win = GeorefWindow(self, layer)
+        self.model_windows = [w for w in self.model_windows if w.isVisible()] + [win]
+        win.show()
+        return win
 
     # --- model, Python, eklenti
     def new_model(self, model=None):
@@ -1878,6 +1907,20 @@ def self_test():
         api.ekle(copy_layer(layer), "g")
         exec(mdl.to_python(m), {"pafta": api})
         assert api.katmanlar() == ["g", "s"]
+        import onnxruntime  # noqa: F401 - pakette bulunduğunu denetler
+        bands = tmp / "b.tif"
+        with rasterio.open(bands, "w", driver="GTiff", width=20, height=20, count=4, dtype="uint8", crs="EPSG:5254",
+                           transform=rasterio.transform.from_origin(5e5, 44e5 + 200, 10, 10)) as dst:
+            dst.write(np.random.default_rng(0).integers(1, 100, (4, 20, 20)).astype("uint8") + (np.arange(20) // 10 * 120).astype("uint8"))
+        image = core.open_raster(bands)
+        spots = core.Layer("e", gpd.GeoDataFrame({"s": ["a", "b"]}, geometry=[shapely.box(5e5, 44e5, 5e5 + 90, 44e5 + 200),
+                                                                             shapely.box(5e5 + 110, 44e5, 5e5 + 200, 44e5 + 200)], crs=5254))
+        for n, method in enumerate(imagery.CLASSIFIERS):
+            assert len(imagery.classify(image, tmp / f"s{n}.tif", spots, "s", method).raster_classes) == 2
+        imagery.cluster(image, tmp / "k.tif", 2)
+        assert len(imagery.segment(image, 40))
+        imagery.georeference(image, tmp / "g.tif", [[0, 0], [20, 0], [0, 20], [20, 20]], [[0, 20], [20, 21], [0, 0], [20, 0]], win.crs,
+                             "ince levha (esnek)")
         import psycopg
         assert psycopg.pq.__impl__ == "binary"
         win.canvas.stop()

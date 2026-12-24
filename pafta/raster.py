@@ -59,7 +59,14 @@ def _limit(width, height):
 def _profile(width, height, transform, crs, dtype="float32", nodata=NODATA, count=1):
     return {"driver": "GTiff", "width": width, "height": height, "count": count, "dtype": dtype, "nodata": nodata,
             "transform": transform, "crs": crs.to_wkt() if crs is not None else None, "tiled": True, "blockxsize": 256,
-            "blockysize": 256, "compress": "deflate", "predictor": 2 if "int" in dtype else 3, "BIGTIFF": "IF_SAFER"}
+            "blockysize": 256, "compress": "deflate", "predictor": 2 if "int" in dtype else 3, "BIGTIFF": "IF_SAFER",
+            # dördüncü bant (çoğu zaman kızılötesi) saydamlık sanılmasın
+            **({"photometric": "MINISBLACK", "alpha": "NO"} if count > 3 else {})}
+
+
+def _masked():
+    """Saydamlık maskesi .tif içinde kalsın, ayrı .msk dosyası oluşmasın."""
+    return rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True)
 
 
 def _target(path, *sources):
@@ -77,7 +84,7 @@ def _pack(arr, dtype, nodata):
 
 
 def _finish(path):
-    with rasterio.open(path, "r+") as dst:
+    with _masked(), rasterio.open(path, "r+") as dst:
         levels = [2**i for i in range(1, 8) if min(dst.width, dst.height) / 2**i >= 128]
         if levels:
             dst.build_overviews(levels, Resampling.nearest if "int" in dst.dtypes[0] else Resampling.average)
@@ -537,17 +544,19 @@ def clip(layer, path, mask):
         if c1 <= c0 or r1 <= r0:
             raise PaftaError("Raster ile sınır örtüşmüyor.")
         area = Window(c0, r0, c1 - c0, r1 - r0)
-        dtype, nodata = src.dtypes[0], src.nodata
-        if nodata is None:  # boş değeri olmayan görüntüde sınır dışı saydam yapılır
-            nodata, dtype = NODATA, "float32"
+        dtype, nodata = src.dtypes[0], src.nodata  # boş değeri olmayan görüntüde sınır dışı maskeyle saydam olur
         profile = _profile(c1 - c0, r1 - r0, src.window_transform(area),
                            CRS.from_user_input(src.crs) if src.crs else None, dtype, nodata, src.count)
-        with rasterio.open(path, "w", **profile) as dst:
+        with _masked(), rasterio.open(path, "w", **profile) as dst:
+            dst.colorinterp = src.colorinterp
             for out, _, _ in _windows(c1 - c0, r1 - r0):
                 w = Window(out.col_off + c0, out.row_off + r0, out.width, out.height)
                 data = src.read(window=w, masked=True)
                 outside = features.geometry_mask(geo, data.shape[1:], src.window_transform(w))
-                dst.write(np.where(np.ma.getmaskarray(data) | outside, nodata, data.data).astype(dtype), window=out)
+                gone = np.ma.getmaskarray(data) | outside
+                dst.write(np.where(gone, 0 if nodata is None else nodata, data.data).astype(dtype), window=out)
+                if nodata is None:
+                    dst.write_mask(~gone.any(axis=0), window=out)
     return _finish(path)
 
 
@@ -566,11 +575,23 @@ def warp(layer, path, crs=None, cell=0.0, method="bilineer (yükseklik)"):
         dst_crs = rasterio.crs.CRS.from_wkt(crs.to_wkt()) if crs is not None else src.crs
         t, w, h = calculate_default_transform(src.crs, dst_crs, src.width, src.height, *src.bounds,
                                               resolution=cell if cell > 0 else None)
-        nodata = src.nodata if src.nodata is not None else 0 if "int" in src.dtypes[0] else NODATA
-        with rasterio.open(path, "w", **_profile(w, h, t, CRS.from_user_input(dst_crs), src.dtypes[0], nodata, src.count)) as dst:
+        nodata = src.nodata if src.nodata is not None or "int" in src.dtypes[0] else NODATA
+        with _masked(), rasterio.open(path, "w", **_profile(w, h, t, CRS.from_user_input(dst_crs), src.dtypes[0], nodata, src.count)) as dst:
             for b in range(1, src.count + 1):
                 reproject(rasterio.band(src, b), rasterio.band(dst, b), src_nodata=src.nodata, dst_nodata=nodata,
                           resampling=METHODS[method], num_threads=2)
+            dst.colorinterp = src.colorinterp
+            if nodata is None:  # siyah pikseller boş sayılmasın diye sınır ayrı maskede tutulur
+                with rasterio.MemoryFile() as mem, mem.open(driver="GTiff", width=w, height=h, count=1, dtype="uint8",
+                                                            transform=t, crs=dst_crs, compress="deflate") as shape:
+                    with rasterio.MemoryFile() as mem2, mem2.open(driver="GTiff", width=src.width, height=src.height, count=1,
+                                                                  dtype="uint8", transform=src.transform, crs=src.crs,
+                                                                  compress="deflate") as inside:
+                        for out, _, _ in _windows(src.width, src.height):
+                            inside.write((src.dataset_mask(window=out) > 0).astype("uint8"), 1, window=out)
+                        reproject(rasterio.band(inside, 1), rasterio.band(shape, 1), resampling=Resampling.nearest)
+                    for out, _, _ in _windows(w, h):
+                        dst.write_mask(shape.read(1, window=out) > 0, window=out)
     return _finish(path)
 
 

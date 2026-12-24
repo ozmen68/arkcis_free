@@ -189,7 +189,7 @@ def _legend(p, it, layers, w, h, mm, dpi):
     left = [l for l in layers if l.kind != "table" and not l.online]
     for n, layer in enumerate(left):
         rows = layer.legend()
-        if layer.raster:
+        if layer.raster and not layer.raster_classes:
             if y + row * 2 > h:
                 break
             text(0, layer.name)

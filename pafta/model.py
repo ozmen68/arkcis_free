@@ -1,7 +1,7 @@
 """Model: birbirine bağlı araç adımları. JSON olarak saklanır, arayüz olmadan da çalışır.
 
 {"name", "inputs": [{"id", "label", "kind", "value"}],
- "steps": [{"id", "label", "tool", "values": {parametre: sabit | {"from": kimlik, "output": 0}}, "keep"}]}
+ "steps": [{"id", "label", "tool", "values": {parametre: sabit | {"from": kimlik, "output": 0} | [gönderme, …]}, "keep"}]}
 Metin ve sayı parametrelerinde {girdi adı}, formüllerde [adım ya da girdi adı] kullanılabilir."""
 import json
 import re
@@ -47,6 +47,8 @@ def refs(model, step):
     for key, value in step["values"].items():
         if isinstance(value, dict):
             out.append(value["from"])
+        elif isinstance(value, list):
+            out += [v["from"] for v in value]
         elif isinstance(value, str):
             names = _NAME.findall(value)
             if tool.param(key) and tool.param(key)[2] == "formula":
@@ -83,7 +85,15 @@ def problems(model):
             continue
         for key, label, kind, arg in tool.params:
             v = s["values"].get(key)
-            if kind in tools.LAYERS and v is None and not arg:
+            if kind == "rasters":
+                if len(v or []) < 2:
+                    out.append((s["id"], f"{s['label']}: “{label}” için en az iki raster bağla."))
+                for x in v or []:
+                    if x["from"] not in known:
+                        out.append((s["id"], f"{s['label']}: “{label}” silinmiş bir adıma bağlı."))
+                    elif not _compatible(known[x["from"]], "raster", x.get("output", 0)):
+                        out.append((s["id"], f"{s['label']}: “{label}” ile {known[x['from']]['label']} uyuşmuyor."))
+            elif kind in tools.LAYERS and v is None and not arg:
                 out.append((s["id"], f"{s['label']}: “{label}” bağlı değil."))
             elif isinstance(v, dict) and v["from"] not in known:
                 out.append((s["id"], f"{s['label']}: “{label}” silinmiş bir adıma bağlı."))
@@ -143,12 +153,14 @@ def run(model, inputs, folder, report=lambda n, total, text: None):
         for n, s in enumerate(steps, 1):
             report(n, len(steps), s["label"])
             tool, values, rasters = tools.get(s["tool"]), {}, []
+            def fetch(ref, step=s):
+                results, at = have[ref["from"]], ref.get("output", 0)
+                if at >= len(results):
+                    raise PaftaError(f"{step['label']}: {known[ref['from']]['label']} adımının {at + 1}. çıktısı yok.")
+                return results[at]
             for key, v in s["values"].items():
-                if isinstance(v, dict):
-                    results, at = have[v["from"]], v.get("output", 0)
-                    if at >= len(results):
-                        raise PaftaError(f"{s['label']}: {known[v['from']]['label']} adımının {at + 1}. çıktısı yok.")
-                    v = results[at]
+                if isinstance(v, (dict, list)):
+                    v = fetch(v) if isinstance(v, dict) else [fetch(x) for x in v]
                 elif isinstance(v, str):
                     v = _NAME.sub(lambda m: str(texts[m[1]]), v)
                     if tool.param(key)[2] == "formula":
@@ -196,7 +208,9 @@ def validated(body):
         model["inputs"].append({"id": str(i["id"]), "label": str(i["label"]), "kind": i["kind"], "value": i.get("value"),
                                 **{k: float(i[k]) for k in ("x", "y") if k in i}})
     for s in body["steps"]:
-        values = {str(k): ({"from": str(v["from"]), "output": int(v.get("output", 0))} if isinstance(v, dict) else v)
+        def ref(v):
+            return {"from": str(v["from"]), "output": int(v.get("output", 0))}
+        values = {str(k): ref(v) if isinstance(v, dict) else [ref(x) for x in v] if isinstance(v, list) else v
                   for k, v in s["values"].items()}
         model["steps"].append({"id": str(s["id"]), "label": str(s["label"]), "tool": str(s["tool"]), "values": values,
                                "keep": bool(s.get("keep")), **{k: float(s[k]) for k in ("x", "y") if k in s}})
@@ -232,8 +246,12 @@ def to_python(model):
     for s in steps:
         tool, args = tools.get(s["tool"]), []
         for key, v in s["values"].items():
+            def ref(x):
+                return names[x["from"]] + (f"[{x['output']}]" if x.get("output") else "")
             if isinstance(v, dict):
-                text = names[v["from"]] + (f"[{v['output']}]" if v.get("output") else "")
+                text = ref(v)
+            elif isinstance(v, list):
+                text = f"[{', '.join(map(ref, v))}]"
             elif isinstance(v, str) and _NAME.search(v):
                 whole = _NAME.fullmatch(v)
                 text = texts[whole[1]] if whole else " + ".join(
@@ -256,23 +274,21 @@ def from_history(entries, name="Geçmişten model"):
     model, made = new(name), {}
     for e in entries:
         values, tool = {}, tools.get(e["tool"])
+        def link(name, kind):
+            if name not in made:
+                made[name] = {"from": free_id(model, "girdi"), "output": 0}
+                model["inputs"].append({"id": made[name]["from"], "label": free_label(model, name), "kind": kind, "value": None})
+            return dict(made[name])
         for key, v in e["values"].items():
             if isinstance(v, dict) and "layer" in v:
-                ref = made.get(v["layer"])
-                if ref is None:
-                    kind = tool.param(key)[2]
-                    ref = {"from": free_id(model, "girdi"), "output": 0}
-                    model["inputs"].append({"id": ref["from"], "label": free_label(model, v["layer"]), "kind": kind, "value": None})
-                    made[v["layer"]] = ref
-                values[key] = dict(ref)
+                values[key] = link(v["layer"], tool.param(key)[2])
+            elif isinstance(v, list):
+                values[key] = [link(x["layer"], "raster") for x in v]
             else:
                 values[key] = v
         sid = free_id(model, "adim")
         for layer in e.get("rasters", []):
-            if layer not in made:
-                ref = {"from": free_id(model, "girdi"), "output": 0}
-                model["inputs"].append({"id": ref["from"], "label": free_label(model, layer), "kind": "raster", "value": None})
-                made[layer] = ref
+            link(layer, "raster")
             label = nodes(model)[made[layer]["from"]]["label"]
             for key, v in values.items():
                 if tool.param(key)[2] == "formula":

@@ -219,6 +219,11 @@ class StepForm(FormDialog):
                               if md._compatible(n, kind, o)]
                 self.refs[key] = (v["from"], v.get("output", 0)) if isinstance(v, dict) else None
                 fields.append((key, label, "choice", items))
+            elif kind == "rasters":
+                picked = [(x["from"], x.get("output", 0)) for x in v or []]
+                pool = [(n["label"], (n["id"], 0)) for n in others if md._compatible(n, "raster")]
+                pool.sort(key=lambda p: picked.index(p[1]) if p[1] in picked else len(picked))
+                fields.append((key, label, "checks", [(t, d, d in picked) for t, d in pool]))
             elif kind == "choice":
                 fields.append((key, label, "choice", arg))
             elif kind == "check":
@@ -252,6 +257,8 @@ class StepForm(FormDialog):
             x = v[key]
             if kind in tools.LAYERS:
                 x = {"from": x[0], "output": x[1]} if x else None
+            elif kind == "rasters":
+                x = [{"from": a, "output": b} for a, b in x]
             elif kind in ("number", "cell") and "{" not in x:
                 try:
                     x = tools.core.to_float(x) if x.strip() else None
@@ -426,7 +433,12 @@ class ModelWindow(QMainWindow):
         node, step = known[start], known[end]
         if step["tool"] not in tools.ALL:
             return
+        many = next((p[0] for p in tools.get(step["tool"]).params if p[2] == "rasters"), None)
         fit = [p for p in tools.get(step["tool"]).layer_params() if md._compatible(node, p[2])]
+        if many and md._compatible(node, "raster"):
+            self.remember()
+            step["values"][many] = [*(step["values"].get(many) or []), {"from": start, "output": 0}]
+            return self._check_loop()
         if not fit:
             return self.host.error(f"“{node['label']}”, “{step['label']}” adımına katman olarak bağlanamaz. "
                                    "Sayı ve metin girdilerini adımın ayarlarında {ad} biçiminde yaz.")
@@ -443,6 +455,9 @@ class ModelWindow(QMainWindow):
             key = (free or fit)[0][0]
         self.remember()
         step["values"][key] = {"from": start, "output": 0}
+        return self._check_loop()
+
+    def _check_loop(self):
         try:
             md.order(self.model)
         except PaftaError:
@@ -458,7 +473,8 @@ class ModelWindow(QMainWindow):
         for part in ("inputs", "steps"):
             self.model[part] = [n for n in self.model[part] if n["id"] not in gone]
         for s in self.model["steps"]:
-            s["values"] = {k: v for k, v in s["values"].items() if not (isinstance(v, dict) and v["from"] in gone)}
+            s["values"] = {k: [x for x in v if x["from"] not in gone] if isinstance(v, list) else v
+                           for k, v in s["values"].items() if not (isinstance(v, dict) and v["from"] in gone)}
         self.refresh()
 
     def tidy(self):

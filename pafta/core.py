@@ -14,7 +14,7 @@ import pandas as pd
 import pyogrio
 import rasterio
 import shapely
-from pyproj import CRS, Geod
+from pyproj import CRS, Geod, Transformer
 from rasterio.enums import Resampling
 
 from . import symbology
@@ -53,7 +53,7 @@ class Layer:
     _next = 0
     STYLE = ("name", "color", "width", "size", "opacity", "visible", "label_field", "cat_field", "cats", "grad",
              "fill", "pattern", "line_style", "marker", "label_expr", "label_size", "label_color",
-             "min_scale", "max_scale", "raster_ramp", "raster_reverse", "attribution", "stretch")
+             "min_scale", "max_scale", "raster_ramp", "raster_reverse", "attribution", "stretch", "raster_classes")
 
     def __init__(self, name, gdf=None, path=None, sublayer=None, raster=None, geom_type=None,
                  online=False, attribution=""):
@@ -71,6 +71,7 @@ class Layer:
         self.label_expr, self.label_size, self.label_color = "", 12, "#1c2430"
         self.min_scale = self.max_scale = 0  # paydalar; 0 sınırsız. min: en uzak, max: en yakın
         self.raster_ramp, self.raster_reverse = "Gri", False
+        self.raster_classes = None  # sınıflı raster: [[değer, ad, renk]]
         self.online, self.attribution = online, attribution
         self.dirty = path is None and not online
         self.stretch = None
@@ -223,6 +224,8 @@ class Layer:
             if self.grad["kind"] == "size":
                 return [(t, self.color, s) for t, s in zip(text, self.grad["sizes"])]
             return [(t, c, None) for t, c in zip(text, self.grad["colors"])]
+        if self.raster_classes:
+            return [(name, color, None) for _, name, color in self.raster_classes]
         return []
 
     def in_scale(self, scale):
@@ -236,23 +239,24 @@ class Layer:
         values = self.gdf[self.cat_field]
         return values.astype(str).where(values.notna()).map(dict(self.cats)).fillna(OTHER_COLOR).to_numpy()
 
-    def raster_stretch(self):
-        """%2-98 aralığına göre gösterim sınırları (bir kez hesaplanır)."""
+    def raster_stretch(self, bands=None, percent=2.0):
+        """Gösterilen bantlar ve sınırları: uçtaki % `percent` atılır (bir kez hesaplanır)."""
         if self.online:
             return [1, 2, 3], [(0.0, 255.0)] * 3
-        if self.stretch is None:
+        if self.stretch is None or bands:
             with rasterio.open(self.raster) as src:
-                bands = [1, 2, 3] if src.count >= 3 else [1]
+                fixed = not bands and src.dtypes[0] == "uint8"
+                bands = list(bands or ([1, 2, 3] if src.count >= 3 else [1]))
                 shape = (len(bands), min(512, src.height), min(512, src.width))
                 data = src.read(bands, out_shape=shape, masked=True, resampling=Resampling.nearest)
                 out = []
                 for band in data:
                     vals = band.compressed()
                     vals = vals[np.isfinite(vals)]
-                    if src.dtypes[0] == "uint8":
+                    if fixed:
                         out.append((0.0, 255.0))
                     elif len(vals):
-                        lo, hi = np.percentile(vals, [2, 98])
+                        lo, hi = np.percentile(vals, [percent, 100 - percent])
                         out.append((float(lo), float(hi if hi > lo else lo + 1)))
                     else:
                         out.append((0.0, 1.0))
@@ -425,6 +429,41 @@ def _points_from_table(df):
     return gpd.GeoDataFrame(df, geometry=gpd.GeoSeries([None] * len(df), index=df.index))
 
 
+def raster_values(layer, x, y, crs):
+    """Noktadaki bant değerleri: [(bant adı, metin)]; raster dışında boş liste."""
+    with rasterio.open(layer.raster) as src:
+        if crs is not None and src.crs is not None:
+            x, y = Transformer.from_crs(crs, CRS.from_user_input(src.crs), always_xy=True).transform(x, y)
+        if not np.isfinite([x, y]).all():
+            return []
+        col, row = (int(np.floor(v)) for v in ~src.transform @ (x, y))
+        if not (0 <= col < src.width and 0 <= row < src.height):
+            return []
+        data = src.read(window=rasterio.windows.Window(col, row, 1, 1), masked=True)[:, 0, 0]
+        out = []
+        for i, v in enumerate(data):
+            text = "boş" if np.ma.is_masked(v) else _number(float(v))
+            if layer.raster_classes and not np.ma.is_masked(v):
+                text = next((f"{n} ({text})" for c, n, _ in layer.raster_classes if c == float(v)), text)
+            out.append((src.descriptions[i] or (f"{i + 1}. bant" if src.count > 1 else "Değer"), text))
+        return out
+
+
+def value_classes(path, most=256):
+    """Rasterdeki farklı değerlerden sınıf listesi: [[değer, ad, renk]]"""
+    found = set()
+    with rasterio.open(path) as src:
+        if src.count != 1:
+            raise PaftaError("Yalnızca tek bantlı raster sınıflı gösterilebilir.")
+        for _, window in src.block_windows(1):
+            found |= set(np.unique(src.read(1, window=window, masked=True).compressed()).tolist())
+            if len(found) > most:
+                raise PaftaError(f"Bu rasterde {most} değerden fazlası var; sınıflı göstermek için önce yeniden sınıflandır.")
+    if not found:
+        raise PaftaError("Rasterde dolu hücre yok.")
+    return [[float(v), f"{v:g}", PALETTE[i % len(PALETTE)]] for i, v in enumerate(sorted(found))]
+
+
 def fold(text):
     """Aramada büyük/küçük harf ve Türkçe karakter farkını yok sayar."""
     return str(text).translate(str.maketrans("İIıŞşĞğÜüÖöÇç", "iiissgguuoocc")).lower()
@@ -447,6 +486,10 @@ def open_raster(path) -> Layer:
     except Exception as exc:
         raise PaftaError(f"Raster okunamadı: {Path(path).name}\n{exc}") from exc
     layer = Layer(Path(path).stem, path=path, raster=str(path))
+    with rasterio.open(path) as src:
+        classes = src.tags(1).get("PAFTA_SINIFLAR") if src.count == 1 else None
+    if classes:
+        layer.raster_classes = [[float(v), str(n), str(c)] for v, n, c in json.loads(classes)]
     layer.raster_stretch()  # her çizimde yeniden hesaplanmasın
     return layer
 

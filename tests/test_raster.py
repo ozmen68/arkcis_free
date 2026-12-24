@@ -16,7 +16,8 @@ def dem(tmp_path, z, name="z", crs="EPSG:5254", cell=CELL, x=X, top=None, count=
     path = tmp_path / f"{name}.tif"
     t = from_origin(x, Y + z.shape[-2] * cell if top is None else top, cell, cell)
     with rasterio.open(path, "w", driver="GTiff", width=z.shape[-1], height=z.shape[-2], count=count, dtype=dtype,
-                       crs=crs, transform=t, nodata=nodata) as d:
+                       crs=crs, transform=t, nodata=nodata,
+                       **({"photometric": "MINISBLACK", "alpha": "NO"} if count > 3 else {})) as d:
         d.write(np.where(np.isnan(z), nodata if nodata is not None else 0, z).astype(dtype).reshape(count, *z.shape[-2:]))
     layer = core.open_raster(path)
     layer.name = name
@@ -152,6 +153,20 @@ def test_conversions(tmp_path):
         assert (s.width, s.height, s.count) == (4, 3, 3) and s.read(3).min() == 100
     w = raster.warp(dem(tmp_path, np.full((20, 20), 5.0), "w"), tmp_path / "w2.tif", core.parse_crs(4326))
     assert w.crs.to_epsg() == 4326 and np.nanmean(values(w)) == pytest.approx(5)
+
+
+def test_black_pixels_stay_opaque(tmp_path):
+    img = np.zeros((3, 40, 40))
+    img[0] = 255  # saf kırmızı: iki bandı sıfır
+    rgb = dem(tmp_path, img, "rgb", count=3, dtype="uint8", nodata=None)
+    cut = raster.clip(rgb, tmp_path / "k.tif", vec(Point(X + 200, Y + 200).buffer(100)))
+    turned = raster.warp(rgb, tmp_path / "w.tif", core.parse_crs(4326))
+    for layer, share in ((cut, np.pi / 4), (turned, 0.95)):
+        with rasterio.open(layer.raster) as s:
+            m = s.dataset_mask() > 0
+            assert s.dtypes[0] == "uint8" and s.nodata is None and share - .06 < m.mean() < share + .06
+            assert (s.read(1)[m] == 255).all() and (s.read(2)[m] == 0).all()
+    assert not list(tmp_path.glob("*.msk"))
 
 
 @pytest.mark.parametrize("method", raster.INTERPOLATION)

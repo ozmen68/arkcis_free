@@ -94,4 +94,4 @@ TOOLS = {
                   lambda v, p: raster.rasterize(v["v"], p, v["field"], v["cell"]), "raster", "value"),
 }
 
-RAMPS = {"slope": ("Sıcak", False), "water": ("Mavi", False), "value": ("Algısal", False)}
+RAMPS = {"slope": ("Sıcak", False), "water": ("Mavi", False), "value": ("Algısal", False), "index": ("Kırmızı-Yeşil", False)}

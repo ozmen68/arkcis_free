@@ -22,7 +22,7 @@ class ToolForm(FormDialog):
 
     def __init__(self, parent, tool, layers, current=None, folder=None, preset=None, skip=None):
         self.tool, self.skip = tool, skip
-        preset = preset or {}
+        preset = dict(preset or {})
         fields, note, used = [], tool.note, []
         rasters = [l for l in layers if tools.fits(l, "raster")]
         for key, label, kind, arg in tool.params:
@@ -37,6 +37,13 @@ class ToolForm(FormDialog):
                         raise core.PaftaError(f"“{tool.title}” için haritada en az iki uygun katman olmalı.")
                     used.append(pool[0])
                 fields.append((key, label, "choice", ([(arg, None)] if arg else []) + [(l.name, l) for l in pool]))
+            elif kind == "rasters":
+                if len(rasters) < 2:
+                    raise core.PaftaError(f"“{tool.title}” için haritada en az iki raster katmanı olmalı.")
+                picked = preset.pop(key, None)
+                pool = [*(picked or []), *(l for l in rasters if l not in (picked or []))]
+                fields.append((key, label, "checks", [(l.name, l, l in picked if picked else True) for l in pool]))
+                used.append(pool[0])
             elif kind.startswith(("field", "number_field")):
                 fields.append((key, label, "choice", []))
             elif kind == "cell":
@@ -54,7 +61,7 @@ class ToolForm(FormDialog):
                 fields.append((key, label, kind, arg))
         if tool.suffix and not skip:
             first = next((l for l in ([current] if current in rasters else []) + rasters), None)
-            wants = any(p[2] in ("raster", "formula") for p in tool.params)
+            wants = any(p[2] in ("raster", "rasters", "formula") for p in tool.params)
             where = Path(first.raster).parent if first and wants else Path(folder or Path.home())
             source = next((l for l in used), None)
             stem = f"{source.name}_{tool.suffix}" if source else tool.suffix
@@ -71,7 +78,7 @@ class ToolForm(FormDialog):
         for key, _, kind, arg in self.tool.params:
             if key == self.skip or not kind.startswith(("field", "number_field", "cell")):
                 continue
-            parent = self.tool.parent(kind) if kind != "cell" else self.tool.layer_params()[0][0]
+            parent = self.tool.parent(kind)
             self.linked.setdefault(parent, []).append((key, kind, arg))
         for parent in self.linked:
             if parent in self.widgets:
@@ -226,6 +233,12 @@ class BatchDialog(QDialog):
         return [r.data(Qt.UserRole) for r in rows if r.checkState() == Qt.Checked]
 
 
+def _named(v):
+    if isinstance(v, list):
+        return ", ".join(map(_named, v))
+    return v["layer"] if isinstance(v, dict) else v
+
+
 class History(QWidget):
     """Çalıştırılan araçların kaydı. Projeyle birlikte saklanır."""
 
@@ -263,7 +276,7 @@ class History(QWidget):
         title = tools.ALL[e["tool"]].title if e["tool"] in tools.ALL else e["tool"]
         state = "hata" if e.get("error") else f"{e.get('seconds', 0):.1f} sn"
         item = QListWidgetItem(f"{e['time']}  {title}  ({state})")
-        values = "\n".join(f"{k}: {v['layer'] if isinstance(v, dict) else v}" for k, v in e["values"].items())
+        values = "\n".join(f"{k}: {_named(v)}" for k, v in e["values"].items())
         item.setToolTip(f"{values}\n{e.get('error') or 'Sonuç: ' + ', '.join(e.get('outputs', []))}")
         item.setData(Qt.UserRole, e)
         self.list.insertItem(0, item)

@@ -4,7 +4,7 @@ Windows için bağımsız, Türkçe masaüstü CBS uygulaması. ArcGIS Pro gerek
 
 Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarımı içermez.
 
-## Sürüm 0.6
+## Sürüm 0.7
 
 - **Veri:** `.gdb`, Shapefile, GeoPackage, GeoJSON, KML, DXF, GML, CSV ve GeoTIFF açar. `.gdb`, Shapefile, GeoPackage, GeoJSON ve CSV olarak kaydeder.
 - **Harita:** bir projede birden çok harita, gezinme, ölçek, koordinat dönüşümü, uzunluk ve alan ölçümü. Çizim arka planda yapılır; çok büyük görüntülerin yalnızca ekrandaki kısmı okunur.
@@ -18,6 +18,7 @@ Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarım
 - **Veri kuralları:** değer listeleri, ilişkiler ve 12 topoloji kuralı; geçersiz geometri, yineleme, örtüşme ve boşlukları kendiliğinden düzeltme.
 - **Analiz:** tampon, kes, kesişim, birleşim, fark, kaynaştır, konuma göre birleştir ve diğerleri (11 araç).
 - **Raster ve arazi:** 22 araç. Raster hesaplayıcı, yeniden sınıflandırma, komşuluk ve bölge istatistiği; eğim, bakı, gölgeli kabartma, eğrilik, eş yükselti; çukur doldurma, akış yönü ve birikimi, akarsu ağı, havza; enterpolasyon, yoğunluk, uzaklık, maliyet uzaklığı ve en ucuz yol; kesme ve dönüştürme.
+- **Görüntü:** 14 araç ve coğrafi referanslama penceresi. NDVI ve diğer indeksler, bant birleştirme, mozaik, keskinleştirme, temel bileşenler, süzgeçler, değişim algılama, eğitimli ve eğitimsiz sınıflandırma, doğruluk değerlendirme, parçalama, ONNX modeliyle derin öğrenme, RPC ortofoto. Sınıflı rasterlerin adları ve renkleri Görünüm penceresinden değişir.
 - **Otomasyon:** aranabilir araç kutusu, toplu çalıştırma, yeniden açılabilen işlem geçmişi, kutularla model kurma, Python penceresi, eklentiler.
 - **Çıktı:** PDF ya da PNG.
 
@@ -59,6 +60,7 @@ Testler: `pip install pytest`, ardından `python -m pytest`. PostGIS testleri i�
 - `pafta/postgis.py`: PostGIS bağlantısı, çakışma denetimi ve sürümler
 - `pafta/topology.py`: topoloji kuralları ve düzeltme
 - `pafta/raster.py`, `pafta/rastertools.py`: raster hesapları ve Raster menüsündeki araçlar
+- `pafta/imagery.py`, `pafta/imagetools.py`, `pafta/georefui.py`: görüntü işleme, araçları ve coğrafi referanslama penceresi
 - `pafta/tools.py`, `pafta/toolui.py`: araç kutusu, toplu çalıştırma, geçmiş, Python penceresi
 - `pafta/model.py`, `pafta/modelui.py`: model motoru ve model kurucu
 - `pafta/script.py`: `pafta` Python nesnesi, eklentiler, komut satırı

@@ -10,6 +10,7 @@ RAMPS = {
     "Algısal": ["#440154", "#3b528b", "#21918c", "#5ec962", "#fde725"],
     "Sıcak": ["#ffffcc", "#feb24c", "#f03b20", "#7a0520"],
     "Kırmızı-Mavi": ["#a50026", "#f46d43", "#f7f7f2", "#74add1", "#313695"],
+    "Kırmızı-Yeşil": ["#a50026", "#f46d43", "#fee08b", "#66bd63", "#006837"],
     "Arazi": ["#2f7d4a", "#a9cf7a", "#f3e3a2", "#b9824c", "#8a6a5c", "#ffffff"],
 }
 METHODS = ["Eşit adet", "Eşit aralık", "Doğal kırılma", "Standart sapma"]

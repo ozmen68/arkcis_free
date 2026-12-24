@@ -40,13 +40,13 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-      - run: pip install -r requirements.txt pytest pyinstaller
+      - run: pip install -r requirements.txt pytest pyinstaller onnx
       - run: python -m pytest -q
       - name: Paketi oluştur
         run: >
           pyinstaller --noconfirm --windowed --name Pafta
           --collect-all pyogrio --collect-all rasterio --collect-all pyproj --collect-all shapely
-          --collect-all psycopg --collect-all psycopg_binary --collect-submodules scipy --collect-submodules skimage.morphology --collect-data skimage
+          --collect-all psycopg --collect-all psycopg_binary --collect-submodules scipy --collect-submodules sklearn --collect-all onnxruntime --collect-submodules skimage.morphology --collect-data skimage
           --hidden-import csv --hidden-import sqlite3 --hidden-import statistics --hidden-import urllib.request
           --hidden-import xml.etree.ElementTree --hidden-import zipfile --hidden-import shutil --hidden-import glob
           --hidden-import random --hidden-import smtplib --hidden-import email.message --hidden-import scipy.stats

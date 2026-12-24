@@ -19,8 +19,8 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 4. Veritabanı | Çoklu harita, değer listeleri, ilişkiler, 12 topoloji kuralı, kayıt bazında kaynağa yazma, PostGIS, çok kullanıcılı düzenleme ve sürümler | Hazır (0.4) |
 | 5. Raster ve arazi (Spatial Analyst) | Raster hesaplama, eğim, bakı, gölgeleme, eşyükselti, enterpolasyon, hidroloji, maliyet uzaklığı, yoğunluk | Hazır (0.5) |
 | 6. Otomasyon | Araç kutusu, model kurucu, Python penceresi, toplu işlem, eklenti sistemi | Hazır (0.6) |
-| 7. Görüntü (Image Analyst, Reality) | Bant işlemleri, sınıflandırma, coğrafi referanslama, ortofoto, derin öğrenme | Sırada |
-| 8. Ağ ve konum (Network Analyst, StreetMap, Business Analyst, Territory Design) | Rota, hizmet alanı, tesis yerleştirme, adres eşleme, bölge tasarımı | |
+| 7. Görüntü (Image Analyst, Reality) | Bant işlemleri, sınıflandırma, coğrafi referanslama, ortofoto, derin öğrenme | Hazır (0.7) |
+| 8. Ağ ve konum (Network Analyst, StreetMap, Business Analyst, Territory Design) | Rota, hizmet alanı, tesis yerleştirme, adres eşleme, bölge tasarımı | Sırada |
 | 9. 3B (3D Analyst) | 3B sahne, TIN, LiDAR, görünürlük, hacim | |
 | 10. İstatistik (Geostatistical Analyst) | Kriging, mekânsal istatistik, kümeleme, zaman ve grafikler | |
 | 11. Paylaşım ve iş akışı (Publisher, Data Interoperability, Data Reviewer, Workflow Manager) | Harita paketi, web yayını, veri dönüştürme, kalite denetimi, iş akışı | |
@@ -34,6 +34,8 @@ Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pr
 - ArcGIS topolojisine ya da ağına bağlı, eğri ya da M değerli katmanlarda geometri değişikliği kaynağa yazılmaz.
 - Eş yükselti, hidroloji, rasterden alana, yüzey ve uzaklık araçları en çok 40 milyon hücreyle, maliyet uzaklığı 10 milyon hücreyle çalışır; daha büyük rasteri önce kesmek gerekir. Diğer raster araçlarının sınırı yoktur.
 - `.gdb` içindeki 3B multipatch katmanlar henüz açılmaz (9. aşama).
+- Drone fotoğraflarından ortofoto ve 3B model üretimi (fotogrametri) yoktur; ArcGIS Reality karşılığı 9. aşamada ele alınacak. RPC katsayılı uydu görüntüsü ve denetim noktalı görüntü desteklenir.
+- Derin öğrenme yalnızca hazır bir ONNX bölütleme modelini çalıştırır; model eğitmez, nesne algılama modellerini açmaz.
 - Modellerde döngü ve koşullu dal yoktur; bunlar Python betiğiyle yapılır.
 - Python penceresi, o sırada süren tek bir uzun hesabı yarıda kesemez; hesap bitince durur.
 

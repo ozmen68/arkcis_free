@@ -80,13 +80,15 @@ class Api:
             p = tool.param(key)
             if p and p[2] in tools.LAYERS and v is not None and not isinstance(v, Layer):
                 v = self.katman(v) if isinstance(v, str) else Layer("veri", v)
+            elif p and p[2] == "rasters":
+                v = [self.katman(x) if isinstance(x, str) else x for x in v]
             values[key] = v
         if rasterler:
             rasters = [model._named(l, n) for n, l in rasterler.items()]
         else:
             rasters = [l for l in self._layers() if l.raster and not l.online]
         if tool.suffix and not cikti:
-            first = next((v for v in values.values() if isinstance(v, Layer)), None)
+            first = next((x for v in values.values() for x in (v if isinstance(v, list) else [v]) if isinstance(x, Layer)), None)
             cikti = tools.free_path(self.klasor, f"{first.name}_{tool.suffix}" if first else tool.suffix)
         out = tools.execute(arac, values, cikti, ad, rasters)
         return out[0] if len(out) == 1 else out or None

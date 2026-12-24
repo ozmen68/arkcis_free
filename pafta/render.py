@@ -10,7 +10,7 @@ from pyproj import CRS, Transformer
 import shiboken6
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPolygonF, QTransform
-from rasterio.enums import Resampling
+from rasterio.enums import ColorInterp, Resampling
 from rasterio.transform import from_bounds
 from rasterio.warp import reproject
 from rasterio.windows import Window
@@ -258,12 +258,12 @@ def _raster_rgba(src, layer, bands, limits, crs, ext, W, H):
             cmap = src.colormap(1)
         except ValueError:
             pass
-    smooth = cmap is None
+    smooth = cmap is None and not layer.raster_classes
     method = Resampling.bilinear if smooth else Resampling.nearest
     data = src.read(bands, window=window, out_shape=(len(bands), sh, sw), masked=True, resampling=method)
     mask = np.ma.getmaskarray(data).any(axis=0)
-    if src.count == 4 and src.dtypes[0] == "uint8":  # saydamlık bandı
-        mask |= src.read(4, window=window, out_shape=(sh, sw)) == 0
+    if ColorInterp.alpha in src.colorinterp:
+        mask |= src.read(src.colorinterp.index(ColorInterp.alpha) + 1, window=window, out_shape=(sh, sw)) == 0
     values = data.filled(0).astype("float32")
     mask |= ~np.isfinite(values).all(axis=0)
     values[:, mask] = np.nan
@@ -275,6 +275,11 @@ def _raster_rgba(src, layer, bands, limits, crs, ext, W, H):
     out = np.zeros((H, W, 4), np.uint8)
     good = np.isfinite(dst).all(axis=0)
     dst = np.nan_to_num(dst)
+    if layer.raster_classes:
+        for value, _, color in layer.raster_classes:
+            c = QColor(color)
+            out[np.isclose(dst[0], value) & good] = c.red(), c.green(), c.blue(), 255
+        return out
     if cmap:
         lut = np.zeros((256, 4), np.uint8)
         for key, val in cmap.items():

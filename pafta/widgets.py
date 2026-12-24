@@ -7,7 +7,7 @@ from pyproj import Geod, Transformer
 from PySide6.QtCore import QAbstractTableModel, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, QRectF, QRunnable, QObject, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-                               QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QStyledItemDelegate, QTableView, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+                               QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QSpinBox, QStyledItemDelegate, QTableView, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from . import core, edit, gdb, render, symbology, topology
 
@@ -605,6 +605,27 @@ class NumberBox(QDoubleSpinBox):
         return text.rstrip("0").rstrip(point) if point in text else text
 
 
+class CheckList(QListWidget):
+    """İşaretlenen öğelerin sıralı listesi. Sıra sürükleyerek değişir. `items`: (metin, veri, işaretli)"""
+
+    def __init__(self, items):
+        super().__init__()
+        self.setDragDropMode(QListWidget.InternalMove)
+        self.setMaximumHeight(130)
+        self.setToolTip("Sırayı değiştirmek için sürükle")
+        self.data_ = [d for _, d, _ in items]
+        for n, (text, _, on) in enumerate(items):
+            item = QListWidgetItem(text)
+            item.setData(Qt.UserRole, n)  # sürüklerken veri kopyalanmasın diye sıra numarası tutulur
+            item.setFlags((item.flags() | Qt.ItemIsUserCheckable) & ~Qt.ItemIsDropEnabled)
+            item.setCheckState(Qt.Checked if on else Qt.Unchecked)
+            self.addItem(item)
+
+    def chosen(self):
+        rows = (self.item(i) for i in range(self.count()))
+        return [self.data_[r.data(Qt.UserRole)] for r in rows if r.checkState() == Qt.Checked]
+
+
 class SaveBox(QWidget):
     """Dosya yolu ve “Gözat” düğmesi."""
 
@@ -650,6 +671,8 @@ class FormDialog(QDialog):
                 w = ColorButton(arg)
             elif kind == "save":
                 w = SaveBox(*arg)
+            elif kind == "checks":
+                w = CheckList(arg)
             elif kind == "lines":
                 w = QPlainTextEdit(arg)
                 w.setMaximumHeight(90)
@@ -682,6 +705,8 @@ class FormDialog(QDialog):
                 out[key] = w.color
             elif isinstance(w, QPlainTextEdit):
                 out[key] = w.toPlainText()
+            elif isinstance(w, CheckList):
+                out[key] = w.chosen()
             elif isinstance(w, SaveBox):
                 out[key] = w.edit.text().strip()
             else:
@@ -850,9 +875,34 @@ class StyleDialog(QDialog):
         l, form = self.layer, self._page(tabs, "Renk")
         bands, limits = l.raster_stretch()
         self.single = len(bands) == 1
-        if not self.single:
-            form.addRow(QLabel("Çok bantlı görüntü: ilk üç bant kırmızı, yeşil ve mavi olarak gösterilir."))
+        with core.rasterio.open(l.raster) as src:
+            count, names = src.count, src.descriptions
+        self.band_boxes, self.class_table = [], None
+        if l.raster_classes:
+            self._classes_page(form)
             return
+        if count > 1:
+            self.bands_mode = QComboBox()
+            self.bands_mode.addItem("Üç bant (renkli)", 3)
+            self.bands_mode.addItem("Tek bant (renk rampası)", 1)
+            if count < 3:
+                self.bands_mode.removeItem(0)
+            self.bands_mode.setCurrentIndex(max(0, self.bands_mode.findData(len(bands))))
+            form.addRow("Gösterim", self.bands_mode)
+            for n, text in enumerate(("Kırmızı / tek bant", "Yeşil", "Mavi")):
+                w = QComboBox()
+                for b in range(1, count + 1):
+                    w.addItem(f"{b}. bant" + (f": {names[b - 1]}" if names[b - 1] else ""), b)
+                w.setCurrentIndex(w.findData(bands[n]) if n < len(bands) else min(n, count - 1))
+                self.band_boxes.append(w)
+                form.addRow(text, w)
+            self.cut = QDoubleSpinBox(minimum=0, maximum=20, decimals=1, value=2, suffix=" %")
+            self.recut = QCheckBox("Kontrastı yeniden hesapla")
+            form.addRow("Uçlardan atılan pay", self.cut)
+            form.addRow("", self.recut)
+        else:
+            self.as_classes = QCheckBox("Her değeri ayrı renkle göster (sınıflı veri)")
+            form.addRow("", self.as_classes)
         self.ramp = QComboBox()
         for name in symbology.RAMPS:
             self.ramp.addItem(ramp_icon(name), name, name)
@@ -865,6 +915,42 @@ class StyleDialog(QDialog):
         form.addRow("", self.reverse)
         form.addRow("En düşük değer", self.low)
         form.addRow("En yüksek değer", self.high)
+
+    def _classes_page(self, form):
+        self.class_table = t = QTableWidget(len(self.layer.raster_classes), 3)
+        t.setHorizontalHeaderLabels(["Değer", "Ad", "Renk"])
+        for r, (value, name, color) in enumerate(self.layer.raster_classes):
+            cell = QTableWidgetItem(f"{value:g}")
+            cell.setFlags(cell.flags() & ~Qt.ItemIsEditable)
+            t.setItem(r, 0, cell)
+            t.setItem(r, 1, QTableWidgetItem(name))
+            t.setCellWidget(r, 2, ColorButton(color))
+        t.setColumnWidth(1, 220)
+        form.addRow(t)
+        self.no_classes = QCheckBox("Renk rampasıyla göster (sınıfları kaldır)")
+        form.addRow(self.no_classes)
+
+    def _apply_raster(self, l):
+        if self.class_table is not None:
+            t = self.class_table
+            l.raster_classes = None if self.no_classes.isChecked() else [
+                [l.raster_classes[r][0], t.item(r, 1).text(), t.cellWidget(r, 2).color] for r in range(t.rowCount())]
+            return
+        if self.band_boxes:
+            bands = [w.currentData() for w in self.band_boxes[:self.bands_mode.currentData()]]
+            if bands != list(l.raster_stretch()[0]) or self.recut.isChecked():
+                l.raster_stretch(bands, self.cut.value())
+                if len(bands) == 1:
+                    l.raster_ramp, l.raster_reverse = self.ramp.currentData(), self.reverse.isChecked()
+                return
+        elif self.as_classes.isChecked():
+            l.raster_classes = core.value_classes(l.raster)
+            return
+        if len(l.raster_stretch()[0]) == 1:
+            if self.high.value() <= self.low.value():
+                raise core.PaftaError("En yüksek değer en düşükten büyük olmalı.")
+            l.raster_ramp, l.raster_reverse = self.ramp.currentData(), self.reverse.isChecked()
+            l.stretch = [list(l.raster_stretch()[0]), [[self.low.value(), self.high.value()]]]
 
     def apply(self):
         l = self.layer
@@ -885,11 +971,8 @@ class StyleDialog(QDialog):
             l.fill = self.fill.value() / 100
             l.label_field, l.label_expr = self.label.currentData(), text
             l.label_size, l.label_color = int(self.label_size.value()), self.label_color.color
-        elif l.raster and not l.online and self.single:
-            if self.high.value() <= self.low.value():
-                raise core.PaftaError("En yüksek değer en düşükten büyük olmalı.")
-            l.raster_ramp, l.raster_reverse = self.ramp.currentData(), self.reverse.isChecked()
-            l.stretch = [[1], [[self.low.value(), self.high.value()]]]
+        elif l.raster and not l.online:
+            self._apply_raster(l)
         l.name = self.name.text().strip() or l.name
         l.opacity = self.opacity.value() / 100
         l.min_scale, l.max_scale = self.min_scale.value(), self.max_scale.value()

@@ -2,6 +2,7 @@
 
 Alan türleri
   raster, vector, points, polygons, table : katman; dördüncü değer doluysa katman boş bırakılabilir
+  rasters : en az iki rasterden oluşan sıralı liste
   field, number_field (":b" eki bağlı olduğu katmanı değiştirir) : alan adı; dördüncü değer doluysa boş olabilir
   number, cell, check, choice, text, lines, formula, file : değer"""
 import os
@@ -10,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import core, edit, rastertools
+from . import core, edit, imagetools, rastertools
 from .core import Layer, PaftaError
 
 LAYERS = ("raster", "vector", "points", "polygons", "table")
@@ -39,7 +40,10 @@ class Tool:
 
     def parent(self, kind):
         """Alan türünün bağlı olduğu katman parametresi."""
-        return kind.split(":")[1] if ":" in kind else self.layer_params()[0][0]
+        if ":" in kind:
+            return kind.split(":")[1]
+        found = self.layer_params()
+        return next((p[0] for p in found if p[2] != "raster"), found[0][0])
 
 
 def _filter(gdf, mask):
@@ -139,9 +143,9 @@ def register(tool):
 for _group, _items in (("Vektör analizi", _VECTOR), ("Veri", _DATA)):
     for _key, (_title, _note, _params, _fn) in _items.items():
         register(Tool(_key, _group, _title, _note, _params, lambda v, p, fn=_fn: fn(v)))
-for _key, (_group, _title, _note, _params, _fn, _suffix, _ramp) in rastertools.TOOLS.items():
-    register(Tool("raster_" + _key, "Raster: " + _group, _title, _note,
-                  _params, _fn, _suffix, _ramp))
+for _prefix, _family, _items in (("raster_", "Raster: ", rastertools.TOOLS), ("image_", "Görüntü: ", imagetools.TOOLS)):
+    for _key, (_group, _title, _note, _params, _fn, _suffix, _ramp) in _items.items():
+        register(Tool(_prefix + _key, _family + _group, _title, _note, _params, _fn, _suffix, _ramp))
 
 
 def get(tool_id):
@@ -187,6 +191,10 @@ def check(tool, values):
                     raise PaftaError(f"{where} seçilmedi.")
             elif not isinstance(v, Layer) or not fits(v, kind):
                 raise PaftaError(f"{where} bir {WHAT[kind]} katmanı olmalı.")
+        elif kind == "rasters":
+            v = list(v or [])
+            if len(v) < 2 or not all(isinstance(x, Layer) and fits(x, "raster") for x in v):
+                raise PaftaError(f"{where} için en az iki raster seç.")
         elif kind.startswith(("field", "number_field")):
             parent = values.get(tool.parent(kind))
             if v in (None, ""):
@@ -200,7 +208,7 @@ def check(tool, values):
                 v = match
         elif kind in ("number", "cell"):
             if v is None:
-                v = suggested_cell(values.get(tool.layer_params()[0][0])) if kind == "cell" else arg
+                v = suggested_cell(values.get(tool.parent(kind))) if kind == "cell" else arg
             if isinstance(v, str):
                 try:
                     v = core.to_float(v)
@@ -229,8 +237,8 @@ def execute(tool_id, values, path=None, name=None, rasters=()):
     `path`: raster üreten araçların çıktı dosyası. `rasters`: raster hesaplayıcıdaki adların karşılıkları."""
     tool = get(tool_id)
     values = check(tool, values)
-    used = [x for x in [*values.values(), *rasters] if isinstance(x, Layer)]
-    source = next((x for x in values.values() if isinstance(x, Layer)), None)
+    given = [x for v in values.values() for x in (v if isinstance(v, list) else [v]) if isinstance(x, Layer)]
+    used, source = [*given, *rasters], given[0] if given else None
     name = name or (f"{source.name} - {tool.title}" if source else None)
     if any(p[2] == "formula" for p in tool.params):
         values["rasters"] = list(rasters)
