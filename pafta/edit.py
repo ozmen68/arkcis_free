@@ -5,7 +5,6 @@ import ast
 import operator
 import os
 import shutil
-import sqlite3
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +18,7 @@ from pyproj import Transformer
 from shapely.ops import split as _split
 
 from .core import PaftaError, Layer, add_measures, to_float, export, open_vector, source_stamp
+from .core import _rules as core_rules
 
 
 # --- geri alma --------------------------------------------------------------
@@ -210,7 +210,7 @@ def add_features(layer, geoms, rows=None):
         out = gpd.GeoDataFrame(pd.concat([old, add], ignore_index=True), geometry=name, crs=old.crs)
     out = out[list(old.columns)]
     selected = np.r_[np.zeros(len(old), bool), np.ones(len(geoms), bool)]
-    layer.edit(out, selected)
+    layer.edit(out, selected, np.r_[np.arange(len(old)), np.full(len(geoms), -1)])
 
 
 def set_geometries(layer, rows, geoms):
@@ -225,7 +225,7 @@ def delete_selected(layer):
     if not layer.selected.any():
         raise PaftaError("Önce silinecek nesneleri seç.")
     count = int(layer.selected.sum())
-    layer.edit(layer.gdf[~layer.selected])
+    layer.edit(layer.gdf[~layer.selected], source=np.flatnonzero(~layer.selected))
     return count
 
 
@@ -274,7 +274,7 @@ def split_features(layer, line):
     selected = np.zeros(len(out), bool)
     selected[list(replace)] = True
     selected[len(old):] = True
-    layer.edit(out, selected)
+    layer.edit(out, selected, np.r_[np.arange(len(old)), np.full(len(extra), -1)])
     return len(replace), len(extra) + len(replace)
 
 
@@ -293,7 +293,7 @@ def merge_selected(layer):
     keep[rows[1:]] = False
     selected = np.zeros(len(out), bool)
     selected[rows[0]] = True
-    layer.edit(out[keep], selected[keep])
+    layer.edit(out[keep], selected[keep], np.flatnonzero(keep))
     return len(rows)
 
 
@@ -552,50 +552,22 @@ def check_saveable(layer):
     if layer.stamp is None or source_stamp(path) != layer.stamp:
         raise PaftaError(f"{path.name} açıldıktan sonra başka bir program tarafından değiştirilmiş." + advice)
     info = pyogrio.read_info(path, layer=layer.sublayer) if layer.sublayer else pyogrio.read_info(path)
+    if ext in (".gdb", ".gpkg"):
+        from . import rowsave
+        rowsave.plan(layer, info)
+        return info
     gtype = str(info["geometry_type"] or "")
     if any(w in gtype for w in (" M", " ZM", "Curve", "Surface", "Compound", "Circular", "TIN")) or gtype.startswith("Measured"):
         raise PaftaError(f"Katmanda eğri ya da M değeri var ({gtype}); kayıtta kaybolur." + advice)
     if any(t.endswith("List") or t == "OFTBinary" for t in info["ogr_types"]):
         raise PaftaError("Katmanda bu sürümün yazamadığı türde alan var." + advice)
-    if ext == ".gpkg":
-        if any(Path(f"{path}{s}").exists() for s in ("-wal", "-journal")):
-            raise PaftaError(f"{path.name} başka bir programda açık görünüyor. Onu kapatıp yeniden dene.")
-        con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
-        try:
-            tables = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
-            name = layer.sublayer or info["layer_name"]
-            special = "gpkg_data_columns" in tables and con.execute(
-                "select count(*) from gpkg_data_columns where table_name=?", (name,)).fetchone()[0]
-            related = "gpkgext_relations" in tables and con.execute(
-                "select count(*) from gpkgext_relations where base_table_name=? or related_table_name=?",
-                (name, name)).fetchone()[0]
-        finally:
-            con.close()
-        if special or related:
-            raise PaftaError("Katmanda alan kısıtı ya da ilişki tanımı var; kayıtta kaybolur." + advice)
-    if ext == ".gdb":
-        if any(path.glob("*.lock")):
-            raise PaftaError(f"{path.name} başka bir programda (örneğin ArcGIS Pro) açık. Onu kapatıp yeniden dene.")
-        name = layer.sublayer or info["layer_name"]
-        items = pyogrio.read_dataframe(path, layer="GDB_Items", read_geometry=False)
-        row = items[items["Name"] == name]
-        if len(row) != 1:
-            raise PaftaError("Katman tanımı veritabanında bulunamadı." + advice)
-        text = str(row["Definition"].iloc[0])
-        found = [label for mark, label in (("<DomainName>", "değer listesi (domain)"), ("<SubtypeFieldName>", "alt tür"),
-                                           ("<RelationshipClassName>", "ilişki"), ("<Name>GlobalID</Name>", "GlobalID"),
-                                           ("esriFieldTypeGlobalID", "GlobalID"), ("<ControllerMembership ", "topoloji ya da ağ"),
-                                           ("esriFieldTypeBlob", "ikili alan"), ("<HasM>true", "M değeri"),
-                                           ("<Versioned>true", "sürümleme")) if mark in text]
-        if str(row["Path"].iloc[0]).strip("\\").count("\\"):
-            found.append("feature dataset üyeliği")
-        if found:
-            raise PaftaError(f"Katmanda {', '.join(dict.fromkeys(found))} var; bu sürüm bunları koruyamıyor." + advice)
     return info
 
 
-def save_to_source(layer):
-    """Önce geçici kopyaya yazar ve doğrular, eskisini yedekler, sonra yer değiştirir. Yedek yolunu döndürür."""
+def save_to_source(layer, siblings=()):
+    """`siblings`: projedeki katmanlar; aynı dosyadan açılanlar kayıttan sonra eskimiş sayılmaz.
+
+    Önce geçici kopyaya yazar ve doğrular, eskisini yedekler, sonra yer değiştirir. Yedek yolunu döndürür."""
     info = check_saveable(layer)
     path = Path(layer.path)
     ext = path.suffix.lower()
@@ -622,9 +594,18 @@ def save_to_source(layer):
         elif ext == ".gpkg":
             shutil.copy2(path, new)
         name = layer.sublayer or info["layer_name"]
-        export(data, new, name, geom_type=layer.geom_type, replace=True,
-               multi=str(info["geometry_type"]).startswith("Multi"))
-        back = open_vector(new, name if ext in (".gdb", ".gpkg") else None)
+        if ext in (".gdb", ".gpkg"):  # yalnızca değişen kayıtlar yazılır; alt tür, ilişki, GlobalID korunur
+            from . import rowsave
+            todo = rowsave.plan(layer, info)
+            rowsave.apply(new, name, todo)
+            back = open_vector(new, name)
+            left = rowsave.difference(back, layer, verify=True, skip=[*todo.locked, todo.global_id])
+            if left:
+                raise PaftaError(f"Yazılan dosya doğrulanamadı ({left}). Kaynak dosya değiştirilmedi.")
+        else:
+            export(data, new, name, geom_type=layer.geom_type, replace=True,
+                   multi=str(info["geometry_type"]).startswith("Multi"))
+            back = open_vector(new)
         same = (len(back.gdf) == len(data)
                 and int(back.gdf.geometry.notna().sum()) == int((data.geometry.notna() & ~data.geometry.is_empty).sum())
                 and {str(f).lower() for f in back.fields} == {str(f).lower() for f in layer.fields})
@@ -653,10 +634,52 @@ def save_to_source(layer):
         raise PaftaError(f"Kaydedilemedi, kaynak dosya olduğu gibi duruyor.\n{exc}") from exc
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    for other in siblings:
+        if other is not layer and other.path and Path(other.path) == path \
+                and other.sublayer != layer.sublayer and other.stamp == layer.stamp:
+            other.stamp = source_stamp(path)
     selected = layer.selected
+    layer.fids = back.fids
     layer.set_data(back.gdf)  # veritabanının yeniden hesapladığı değerleri al
     layer.selected = selected
     layer.stamp, layer.dirty = source_stamp(path), False
+    return backup
+
+
+def change_database(path, layers, change):
+    """Veritabanı kuralını kopyada değiştirir, eskisini yedekler, sonra yer değiştirir.
+
+    Açık katmanların kaynağı bu sırada değişmiş görünmesin diye izleri yenilenir. Yedek yolunu döndürür."""
+    path = Path(path)
+    mine = [l for l in layers if l.path and Path(l.path) == path and l.stamp is not None]
+    if any(path.glob("*.lock")) if path.is_dir() else any(Path(f"{path}{s}").exists() for s in ("-wal", "-journal")):
+        raise PaftaError(f"{path.name} başka bir programda açık. Onu kapatıp yeniden dene.")
+    before = source_stamp(path)
+    if any(l.stamp != before for l in mine):
+        raise PaftaError(f"{path.name} açıldıktan sonra başka bir program tarafından değiştirilmiş. Katmanı yeniden ekle.")
+    base = path.with_name(f"{path.stem}_yedek_{datetime.now():%Y%m%d_%H%M%S}{path.suffix}")
+    backup, n = base, 2
+    while backup.exists():
+        backup, n = base.with_name(f"{base.stem}_{n}{base.suffix}"), n + 1
+    work = Path(tempfile.mkdtemp(prefix=".pafta_", dir=path.parent))
+    try:
+        new = work / path.name
+        (shutil.copytree if path.is_dir() else shutil.copy2)(path, new)
+        change(new)
+        if source_stamp(path) != before:
+            raise PaftaError("Kaynak dosya bu sırada değişti. İşlem durduruldu.")
+        os.rename(path, backup)
+        try:
+            os.rename(new, path)
+        except OSError:
+            os.rename(backup, path)
+            raise
+    except OSError as exc:
+        raise PaftaError(f"Veritabanı değiştirilemedi, dosya olduğu gibi duruyor.\n{exc}") from exc
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    for l in mine:
+        l.stamp, l.rules = source_stamp(path), core_rules(l)
     return backup
 
 

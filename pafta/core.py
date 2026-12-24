@@ -76,6 +76,8 @@ class Layer:
         self.stretch = None
         self.history = None
         self.stamp = None  # kaynağın açıldığı andaki hali
+        self.rules = None  # gdb.Rules: değer listeleri ve alt türler
+        self.fids = None   # veritabanındaki kayıt numaraları; yeni nesnede -1
         self.geom_type = geom_type  # boş katmanda da türü bilmek için: Point, LineString, Polygon
         self.set_data(gdf)
 
@@ -86,16 +88,21 @@ class Layer:
         self._cache = {}
 
     def state(self):
-        return self.gdf, self.selected.copy(), self.dirty
+        return self.gdf, self.selected.copy(), self.dirty, self.fids
 
-    def restore(self, gdf, selected, dirty):
-        self.gdf, self.selected, self._cache = gdf, selected.copy(), {}
+    def restore(self, gdf, selected, dirty, fids=None):
+        self.gdf, self.selected, self._cache, self.fids = gdf, selected.copy(), {}, fids
         self.dirty = True
 
-    def edit(self, gdf, selected=None):
-        """Geri alınabilir değişiklik."""
+    def edit(self, gdf, selected=None, source=None):
+        """Geri alınabilir değişiklik. Kayıt sayısı değişiyorsa `source` her satırın eski sırasını verir, yeniyse -1."""
         if self.history is not None:
             self.history.push(self)
+        if self.fids is not None and source is not None:
+            source = np.asarray(source, dtype="int64")
+            self.fids = np.where(source >= 0, np.r_[self.fids, -1][source], -1)
+        elif self.fids is not None and len(gdf) != len(self.fids):
+            self.fids = None
         self.gdf = gdf.reset_index(drop=True)
         self.selected = np.zeros(len(gdf), bool) if selected is None else np.asarray(selected, bool).copy()
         self._cache = {}
@@ -252,6 +259,26 @@ class Layer:
         return self.stretch
 
     # --- öznitelik ------------------------------------------------------
+    def domain(self, row, field):
+        """Hücre için geçerli değer listesi ya da None."""
+        if not self.rules:
+            return None
+        code = None
+        if self.rules.subtypes and self.rules.subtype_field in self.gdf:
+            code = self.gdf[self.rules.subtype_field].iat[row]
+            code = None if pd.isna(code) else int(code)
+        return self.rules.domain(field, code)
+
+    def rule_problems(self):
+        """Değer listesine ya da aralığa uymayan satırların maskesi."""
+        bad = np.zeros(len(self.gdf), bool)
+        if self.rules:
+            names = {*self.rules.fields, *(f for d in self.rules.by_subtype.values() for f in d), self.rules.subtype_field}
+            for f in names & set(self.fields):
+                bad |= [bool((d := self.domain(i, f)) and not pd.isna(v) and d.problem(v))
+                        for i, v in enumerate(self.gdf[f])]
+        return bad
+
     def set_value(self, row, field, text):
         """Metni alanın türüne çevirip yazar."""
         col = self.gdf[field]
@@ -269,6 +296,10 @@ class Layer:
                 value = pd.Timestamp(text)
             else:
                 value = text
+            rule = self.domain(row, field)
+            problem = rule.problem(value) if rule else None
+            if problem:
+                raise PaftaError(problem)
             new = self.gdf.copy(deep=False)
             if value is None and isinstance(col.dtype, np.dtype) and col.dtype.kind in "iub":
                 new[field] = col.astype("boolean" if col.dtype.kind == "b" else "Int64")
@@ -333,11 +364,26 @@ def open_vector(path, sublayer=None) -> Layer:
     except Exception as exc:
         raise PaftaError(f"Veri okunamadı: {Path(path).name}\n{exc}") from exc
     layer.path, layer.sublayer, layer.stamp, layer.dirty = path, sublayer, stamp, False
+    layer.rules = _rules(layer)
     return layer
 
 
+def _rules(layer):
+    from . import gdb
+    if not gdb.supported(layer.path):
+        return None
+    try:
+        name = layer.sublayer or pyogrio.read_info(layer.path)["layer_name"]
+        return gdb.rules(layer.path, name) or None
+    except Exception:  # kurallar okunamasa da veri açılabilsin
+        return None
+
+
 def layer_from_source(source, name, **opts) -> Layer:
-    data = pyogrio.read_dataframe(source, **opts)
+    by_id = Path(str(source)).suffix.lower() in (".gdb", ".gpkg")
+    data = pyogrio.read_dataframe(source, fid_as_index=by_id, **opts)
+    fids = data.index.to_numpy(dtype="int64") if by_id else None
+    data = data.reset_index(drop=True)
     info = pyogrio.read_info(source, **{k: v for k, v in opts.items() if k != "max_features"})
     for field, kind in zip(info["fields"], info["dtypes"]):
         # boş değer içeren tamsayılar ondalığa dönüşmesin
@@ -346,7 +392,9 @@ def layer_from_source(source, name, **opts) -> Layer:
     if not isinstance(data, gpd.GeoDataFrame):
         data = _points_from_table(data)
     base = str(info["geometry_type"] or "").replace("Multi", "").replace("2.5D ", "").split(" ")[0]
-    return Layer(name, data, geom_type=base if base in ("Point", "LineString", "Polygon") else None)
+    layer = Layer(name, data, geom_type=base if base in ("Point", "LineString", "Polygon") else None)
+    layer.fids = fids
+    return layer
 
 
 def source_stamp(path):

@@ -4,6 +4,7 @@ pyogrio bu bilgileri sunmadığı için aynı GDAL kitaplığı doğrudan çağr
 """
 import ctypes as C
 import functools
+import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -93,6 +94,16 @@ def _lib():
             ("OGR_CodedFldDomain_GetEnumeration", ptr(_Coded), [V]),
             ("OGR_RangeFldDomain_Create", V, [S, S, C.c_int, C.c_int, V, C.c_bool, V, C.c_bool]),
             ("OGR_RangeFldDomain_GetMin", ptr(_Raw), [V, V]), ("OGR_RangeFldDomain_GetMax", ptr(_Raw), [V, V]),
+            ("OGR_L_GetFeature", V, [V, C.c_longlong]), ("OGR_L_SetFeature", C.c_int, [V, V]),
+            ("OGR_L_CreateFeature", C.c_int, [V, V]), ("OGR_L_DeleteFeature", C.c_int, [V, C.c_longlong]),
+            ("OGR_L_CreateField", C.c_int, [V, V, C.c_int]), ("OGR_L_DeleteField", C.c_int, [V, C.c_int]),
+            ("OGR_L_GetGeomType", C.c_int, [V]), ("OGR_L_SyncToDisk", C.c_int, [V]),
+            ("OGR_L_StartTransaction", C.c_int, [V]), ("OGR_L_CommitTransaction", C.c_int, [V]),
+            ("OGR_F_Create", V, [V]), ("OGR_F_Destroy", None, [V]), ("OGR_F_GetFID", C.c_longlong, [V]),
+            ("OGR_F_SetFieldNull", None, [V, C.c_int]), ("OGR_F_SetFieldInteger64", None, [V, C.c_int, C.c_longlong]),
+            ("OGR_F_SetFieldDouble", None, [V, C.c_int, C.c_double]), ("OGR_F_SetFieldString", None, [V, C.c_int, S]),
+            ("OGR_F_SetGeometryDirectly", C.c_int, [V, V]),
+            ("OGR_G_CreateFromWkb", C.c_int, [S, V, ptr(V), C.c_int]), ("OGR_G_ForceTo", V, [V, C.c_int, V]),
             ("GDALDatasetGetRelationshipNames", ptr(S), [V, V]), ("GDALDatasetGetRelationship", V, [V, S]),
             ("GDALDatasetAddRelationship", C.c_bool, [V, V, ptr(V)]),
             ("GDALDatasetDeleteRelationship", C.c_bool, [V, S, ptr(V)]),
@@ -104,6 +115,51 @@ def _lib():
         f.restype, f.argtypes = result, args
     g.GDALAllRegister()
     return g
+
+
+@dataclass
+class Rules:
+    """Bir katmanın alan kuralları: alan listeleri ve alt türler."""
+    fields: dict = field(default_factory=dict)       # alan -> Domain
+    subtype_field: str = ""
+    subtypes: dict = field(default_factory=dict)     # kod -> ad
+    by_subtype: dict = field(default_factory=dict)   # kod -> {alan: Domain}
+
+    def __bool__(self):
+        return bool(self.fields or self.subtypes)
+
+    def domain(self, column, subtype=None):
+        if self.subtypes and column == self.subtype_field:
+            return Domain("Alt tür", type=INTEGER, codes=self.subtypes)
+        own = self.by_subtype.get(subtype, {})
+        return own.get(column) or self.fields.get(column)
+
+
+def parse_subtypes(xml, known):
+    """Esri'nin yayımladığı geodatabase XML şemasındaki alt tür tanımını okur."""
+    root = ET.fromstring(xml)
+    text = lambda node, tag: next((e.text or "" for e in node.iter(tag)), "")
+    name, names, by = text(root, "SubtypeFieldName"), {}, {}
+    for s in root.iter("Subtype"):
+        code = int(text(s, "SubtypeCode"))
+        names[code] = text(s, "SubtypeName")
+        by[code] = {text(f, "FieldName"): known[text(f, "DomainName")] for f in s.iter("SubtypeFieldInfo")
+                    if text(f, "DomainName") in known}
+    return (name, names, by) if name and names else ("", {}, {})
+
+
+def rules(path, layer):
+    known = domains(path)
+    out = Rules({c: known[d] for c, d in field_domains(path, layer).items() if d in known})
+    if Path(path).suffix.lower() == ".gdb":
+        try:
+            items = pyogrio.read_dataframe(path, layer="GDB_Items", read_geometry=False)
+        except Exception:  # ArcGIS 9 biçiminde bu tablo yok
+            return out
+        text = items.loc[items["Name"] == layer, "Definition"].dropna()
+        if len(text) == 1:
+            out.subtype_field, out.subtypes, out.by_subtype = parse_subtypes(text.iloc[0], known)
+    return out
 
 
 def supported(path):

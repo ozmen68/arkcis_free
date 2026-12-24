@@ -21,7 +21,9 @@ Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarım
 
 - **Projeyi kaydet:** değişiklikler `<proje>_veri.gpkg` dosyasına yazılır, kaynak dosya değişmez.
 - **Değişiklikleri kaynağa kaydet:** `.gdb`, GeoPackage, Shapefile ve GeoJSON için kaynağı günceller. Önce tarihli bir yedek alır ve yazılanı doğrular.
-- Değer listesi, alt tür, ilişki, topoloji, GlobalID, eğri ya da M değeri içeren katmanlar kaynağa yazılmaz, çünkü bu bilgiler kaybolurdu. Bunlar için "Dışa aktar" kullanılır.
+- `.gdb` ve GeoPackage için yalnızca değişen kayıtlar yazılır; alt türler, ilişkiler, değer listeleri ve GlobalID korunur.
+- Eğri ya da M değeri içeren ya da bir topolojiye bağlı katmanlarda geometri değişikliği kaynağa yazılmaz. Bunlar için "Dışa aktar" kullanılır.
+- ArcGIS 9 biçimindeki `.gdb` dosyaları açılır ama değiştirilemez.
 
 Sonraki adımlar: [docs/PLAN.md](docs/PLAN.md)
 

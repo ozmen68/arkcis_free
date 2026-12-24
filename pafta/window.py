@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pyogrio
 import shapely
 from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap
@@ -11,10 +12,10 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QF
                                QTextBrowser)
 from html import escape
 
-from . import __version__, core, edit, online, render
+from . import __version__, core, edit, gdb, online, render
 from . import layout as lay
 from .layoutui import LayoutWindow
-from .widgets import AttributeTable, FormDialog, MapCanvas, StyleDialog
+from .widgets import AttributeTable, DomainDialog, FormDialog, MapCanvas, StyleDialog
 
 STYLE = """
 QMainWindow, QDialog { background: #f4f6f8; }
@@ -175,6 +176,11 @@ class MainWindow(QMainWindow):
         act(m, "Alan sil…", self.delete_field)
         act(m, "Alan hesapla…", self.calculate_field)
         act(m, "Tablo birleştir…", self.join_table)
+        m.addSeparator()
+        act(m, "Değer listeleri…", self.edit_domains)
+        act(m, "Kurallara uymayanları seç", self.select_rule_problems)
+        act(m, "İlişkiler…", self.edit_relationships)
+        act(m, "İlişkili kayıtları seç", self.select_related)
         m.addSeparator()
         snap = QAction("Yakalama", self, checkable=True, checked=True)
         snap.setToolTip("Çizerken yakındaki köşe ve kenarlara tutun")
@@ -493,11 +499,104 @@ class MainWindow(QMainWindow):
             return
         if not self.confirm(
                 f"“{layer.name}” katmanındaki değişiklikler şu dosyaya yazılsın mı?\n{layer.path}\n\n"
-                "Önce dosyanın tarihli bir yedeği alınır. Kayıt numaraları (OBJECTID, FID) yeniden verilebilir; "
-                "alan takma adları ve öznitelik dizinleri kaybolabilir."):
+                "Önce dosyanın tarihli bir yedeği alınır. " + (
+                    "Yalnızca değişen kayıtlar yazılır; alt türler, ilişkiler ve diğer bilgiler korunur."
+                    if layer.fids is not None else "Kayıt numaraları (FID) yeniden verilebilir.")):
             return
-        self.run("Kaynağa kaydediliyor…", lambda: edit.save_to_source(layer), lambda backup: (
+        self.run("Kaynağa kaydediliyor…", lambda: edit.save_to_source(layer, self.layers), lambda backup: (
             self.sync(), self.message.setText(f"Kaydedildi. Yedek: {backup.name}")))
+
+    # --- veritabanı kuralları
+    def _database(self):
+        layer = self.need()
+        if layer is None:
+            return None
+        if not layer.path or not gdb.supported(layer.path) or not Path(layer.path).exists():
+            self.error("Bu işlem .gdb ya da GeoPackage içindeki bir katman ister.")
+            return None
+        return layer
+
+    def _change_database(self, layer, change, text):
+        self.run("Veritabanı güncelleniyor…", lambda: edit.change_database(layer.path, self.layers, change),
+                 lambda backup: (self.table.set_layer(self.current()),
+                                 self.message.setText(f"{text}. Yedek: {backup.name}")))
+
+    def edit_domains(self):
+        layer = self._database()
+        if layer is None:
+            return
+        ok, known = self._try(gdb.domains, layer.path)
+        if ok:
+            dlg = DomainDialog(self, layer, known)
+            if dlg.exec() == QDialog.Accepted:
+                self._change_database(layer, dlg.change(), "Değer listeleri güncellendi")
+
+    def select_rule_problems(self):
+        layer = self.need()
+        if layer is None:
+            return
+        if not layer.rules:
+            return self.error("Bu katmanda değer listesi ya da alt tür yok.")
+        self._set_selection(lambda l: l.rule_problems())
+        return None
+
+    def edit_relationships(self):
+        layer = self._database()
+        if layer is None:
+            return
+        ok, found = self._try(gdb.relationships, layer.path)
+        if not ok:
+            return
+        tables = [n for n, _ in core.list_sublayers(layer.path)]
+        fields = sorted({str(f) for n in tables for f in pyogrio.read_info(layer.path, layer=n)["fields"]}, key=str.lower)
+        rows = "\n".join(f"• {r.name}: {r.left}.{r.left_field} → {r.right}.{r.right_field}" for r in found)
+        dlg = FormDialog(self, "İlişkiler", [
+            ("what", "İşlem", "choice", [("Yeni ilişki ekle", None)] + [(f"Sil: {r.name}", r.name) for r in found]),
+            ("name", "Yeni ilişkinin adı", "text", ""),
+            ("left", "Ana tablo (bir)", "choice", [(t, t) for t in tables]),
+            ("left_field", "Ana tablodaki alan", "choice", [(f, f) for f in fields]),
+            ("right", "Bağlı tablo (çok)", "choice", [(t, t) for t in tables]),
+            ("right_field", "Bağlı tablodaki alan", "choice", [(f, f) for f in fields])],
+            note=rows or "Bu veritabanında henüz ilişki yok.", ok="Uygula")
+        if dlg.exec() != QDialog.Accepted:
+            return
+        v = dlg.values()
+        if v["what"]:
+            if self.confirm(f"“{v['what']}” ilişkisi silinsin mi? Kayıtlar silinmez."):
+                self._change_database(layer, lambda p: gdb.delete_relationship(p, v["what"]), "İlişki silindi")
+        elif not v["name"].strip():
+            self.error("İlişkiye bir ad ver.")
+        else:
+            r = gdb.Relationship(v["name"].strip(), v["left"], v["right"], v["left_field"], v["right_field"])
+            self._change_database(layer, lambda p: gdb.add_relationship(p, r), "İlişki eklendi")
+
+    def select_related(self):
+        """Seçili kayıtlara bağlı kayıtları, projede açık olan diğer katmanlarda seçer."""
+        layer = self._database()
+        if layer is None:
+            return
+        if not layer.selected.any():
+            return self.error("Önce bir ya da daha çok kayıt seç.")
+        ok, found = self._try(gdb.relationships, layer.path)
+        if not ok:
+            return None
+        counts = []
+        for r in found:
+            for here, mine, there, theirs in ((r.left, r.left_field, r.right, r.right_field),
+                                              (r.right, r.right_field, r.left, r.left_field)):
+                if here != layer.sublayer or mine not in layer.gdf:
+                    continue
+                keys = layer.gdf.loc[layer.selected, mine].dropna()
+                for other in self.layers:
+                    if other is not layer and other.path and Path(other.path) == Path(layer.path) \
+                            and other.sublayer == there and theirs in other.gdf:
+                        other.selected = other.gdf[theirs].isin(keys).to_numpy()
+                        counts.append(f"{other.name}: {int(other.selected.sum())}")
+        if not counts:
+            return self.error("Bu katmanla ilişkili, projede açık bir katman bulunamadı.")
+        self.canvas.refresh()
+        self.message.setText("Bağlı kayıtlar seçildi. " + ", ".join(counts))
+        return None
 
     # --- yardımcılar
     def error(self, text):

@@ -7,9 +7,9 @@ from pyproj import Geod, Transformer
 from PySide6.QtCore import QAbstractTableModel, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, QRectF, QRunnable, QObject, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-                               QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QTableView, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+                               QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QStyledItemDelegate, QTableView, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
-from . import core, edit, render, symbology
+from . import core, edit, gdb, render, symbology
 
 
 class _DrawSignals(QObject):
@@ -431,7 +431,13 @@ class AttributeModel(QAbstractTableModel):
 
     def data(self, idx, role=Qt.DisplayRole):
         if role in (Qt.DisplayRole, Qt.EditRole):
-            return render.format_value(self.layer.gdf[self.fields[idx.column()]].iat[self.rows[idx.row()]])
+            row, name = int(self.rows[idx.row()]), self.fields[idx.column()]
+            value = self.layer.gdf[name].iat[row]
+            if role == Qt.DisplayRole and self.layer.rules and not pd.isna(value):
+                rule = self.layer.domain(row, name)
+                if rule and rule.codes and value in rule.codes:
+                    return str(rule.codes[value])
+            return render.format_value(value)
         if role == Qt.TextAlignmentRole and self.layer.gdf[self.fields[idx.column()]].dtype.kind in "iuf":
             return int(Qt.AlignRight | Qt.AlignVCenter)
 
@@ -439,14 +445,14 @@ class AttributeModel(QAbstractTableModel):
         return super().flags(idx) | Qt.ItemIsEditable
 
     def setData(self, idx, value, role=Qt.EditRole):
-        if role != Qt.EditRole or value == self.data(idx):
+        if role != Qt.EditRole or value == self.data(idx, Qt.EditRole):
             return False
         try:
             self.layer.set_value(int(self.rows[idx.row()]), self.fields[idx.column()], value)
         except core.PaftaError as exc:
             self.problem.emit(str(exc))
             return False
-        self.dataChanged.emit(idx, idx)
+        self.dataChanged.emit(self.index(idx.row(), 0), self.index(idx.row(), len(self.fields) - 1))
         self.changed.emit()
         return True
 
@@ -454,6 +460,33 @@ class AttributeModel(QAbstractTableModel):
         if 0 <= col < len(self.fields):
             self.sort_by = (self.fields[col], order == Qt.AscendingOrder)
             self.rebuild()
+
+
+class CodeDelegate(QStyledItemDelegate):
+    """Değer listesi olan hücrelerde açılır liste gösterir."""
+
+    def createEditor(self, parent, option, index):
+        m = index.model()
+        rule = m.layer.domain(int(m.rows[index.row()]), m.fields[index.column()])
+        if not rule or not rule.codes:
+            return super().createEditor(parent, option, index)
+        box = QComboBox(parent)
+        box.addItem("(boş)", "")
+        for code, text in rule.codes.items():
+            box.addItem(str(text) if str(text) == str(code) else f"{text} ({code})", str(code))
+        return box
+
+    def setEditorData(self, editor, index):
+        if isinstance(editor, QComboBox):
+            editor.setCurrentIndex(max(0, editor.findData(str(index.data(Qt.EditRole) or ""))))
+        else:
+            super().setEditorData(editor, index)
+
+    def setModelData(self, editor, model, index):
+        if isinstance(editor, QComboBox):
+            model.setData(index, editor.currentData())
+        else:
+            super().setModelData(editor, model, index)
 
 
 class AttributeTable(QWidget):
@@ -472,6 +505,7 @@ class AttributeTable(QWidget):
         self.view.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.view.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.view.setAlternatingRowColors(True)
+        self.view.setItemDelegate(CodeDelegate(self.view))
         self.view.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         head = QHBoxLayout()
         head.addWidget(self.info, 1)
@@ -820,6 +854,142 @@ class StyleDialog(QDialog):
         l.name = self.name.text().strip() or l.name
         l.opacity = self.opacity.value() / 100
         l.min_scale, l.max_scale = self.min_scale.value(), self.max_scale.value()
+
+
+class DomainDialog(QDialog):
+    """Veritabanındaki değer listelerini düzenler ve seçili katmanın alanlarına bağlar."""
+    KINDS = (("Metin", gdb.STRING), ("Tamsayı", gdb.INTEGER), ("Ondalık", gdb.REAL))
+
+    def __init__(self, parent, layer, known):
+        super().__init__(parent)
+        self.setWindowTitle("Değer listeleri")
+        self.resize(560, 520)
+        self.layer, self.known = layer, known
+        self.pick = QComboBox()
+        self.pick.addItem("Yeni liste", None)
+        for n in known:
+            self.pick.addItem(n, n)
+        self.name, self.desc = QLineEdit(), QLineEdit()
+        self.kind = QComboBox()
+        for text, k in self.KINDS:
+            self.kind.addItem(text, k)
+        self.text = QPlainTextEdit()
+        self.text.setPlaceholderText("Her satıra bir kod:\n1 = Beton\n2 = Ahşap\n\nSayı aralığı için tek satır:\n0 .. 100")
+        self.remove = QCheckBox("Bu listeyi veritabanından sil")
+        self.links = QTableWidget(len(layer.fields), 2)
+        self.links.setHorizontalHeaderLabels(["Alan", "Değer listesi"])
+        self.links.horizontalHeader().setStretchLastSection(True)
+        self.links.verticalHeader().hide()
+        form = QFormLayout()
+        for label, w in (("Liste", self.pick), ("Ad", self.name), ("Açıklama", self.desc), ("Tür", self.kind),
+                         ("Değerler", self.text), ("", self.remove)):
+            form.addRow(label, w)
+        one, two = QWidget(), QWidget()
+        one.setLayout(form)
+        box = QVBoxLayout(two)
+        box.addWidget(QLabel(f"“{layer.name}” katmanının alanları hangi listeyi kullansın?", wordWrap=True))
+        box.addWidget(self.links)
+        tabs = QTabWidget()
+        tabs.addTab(one, "Listeler")
+        tabs.addTab(two, "Alanlara bağla")
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Uygula")
+        buttons.button(QDialogButtonBox.Cancel).setText("Vazgeç")
+        buttons.accepted.connect(self._check)
+        buttons.rejected.connect(self.reject)
+        main = QVBoxLayout(self)
+        main.addWidget(tabs)
+        main.addWidget(buttons)
+        current = layer.rules.fields if layer.rules else {}
+        self.start = {}
+        for i, f in enumerate(layer.fields):
+            item = QTableWidgetItem(str(f))
+            item.setFlags(Qt.ItemIsEnabled)
+            self.links.setItem(i, 0, item)
+            combo = QComboBox()
+            combo.addItem("(yok)", "")
+            for n in known:
+                combo.addItem(n, n)
+            self.start[f] = current[f].name if f in current else ""
+            combo.setCurrentIndex(max(0, combo.findData(self.start[f])))
+            self.links.setCellWidget(i, 1, combo)
+        self.pick.currentIndexChanged.connect(self._load)
+        self._load()
+
+    def _load(self):
+        d = self.known.get(self.pick.currentData())
+        for w in (self.name, self.kind):
+            w.setEnabled(d is None)
+        self.remove.setVisible(d is not None)
+        self.remove.setChecked(False)
+        self.name.setText(d.name if d else "")
+        self.desc.setText(d.description if d else "")
+        self.kind.setCurrentIndex(max(0, self.kind.findData(d.type if d else gdb.STRING)))
+        lines = [] if d is None else [f"{d.low} .. {d.high}"] if d.is_range else [f"{k} = {v}" for k, v in d.codes.items()]
+        self.text.setPlainText("\n".join(lines))
+        self._loaded = (self.desc.text(), self.text.toPlainText())
+
+    def domain(self):
+        """Formdaki liste; değişiklik yoksa None."""
+        old = self.known.get(self.pick.currentData())
+        raw = self.text.toPlainText().strip()
+        if old and (self.desc.text(), self.text.toPlainText()) == self._loaded or not old and not self.name.text().strip() and not raw:
+            return None
+        kind = old.type if old else self.kind.currentData()
+        cast = {gdb.STRING: str, gdb.REAL: core.to_float}.get(kind, int)
+        d = gdb.Domain(self.name.text().strip(), self.desc.text().strip(), kind)
+        if not d.name:
+            raise core.PaftaError("Listeye bir ad ver.")
+        if not old and d.name in self.known:
+            raise core.PaftaError(f"“{d.name}” adında bir liste zaten var.")
+        try:
+            if ".." in raw and "=" not in raw:
+                lo, hi = raw.split("..")
+                if kind == gdb.STRING:
+                    raise core.PaftaError("Aralık yalnızca sayı türündeki listelerde kullanılabilir.")
+                d.low, d.high = cast(lo.strip()), cast(hi.strip())
+                if d.low > d.high:
+                    raise core.PaftaError("Aralığın başı sonundan büyük olamaz.")
+            else:
+                for line in filter(None, map(str.strip, raw.splitlines())):
+                    code, _, text = line.partition("=")
+                    d.codes[cast(code.strip())] = text.strip() or code.strip()
+        except ValueError as exc:
+            raise core.PaftaError(f"Değerler listenin türüne uymuyor: {exc}") from exc
+        if not d.codes and d.low is None:
+            raise core.PaftaError("En az bir değer gir.")
+        return d
+
+    def links_changed(self):
+        now = {f: self.links.cellWidget(i, 1).currentData() for i, f in enumerate(self.layer.fields)}
+        return {f: n for f, n in now.items() if n != self.start[f]}
+
+    def _check(self):
+        try:
+            if not self.remove.isChecked() and self.domain() is None and not self.links_changed():
+                return self.reject()
+            self.accept()
+        except core.PaftaError as exc:
+            self.parent().error(str(exc))
+        return None
+
+    def change(self):
+        """Veritabanı kopyasına uygulanacak işlem."""
+        gone = self.pick.currentData() if self.remove.isChecked() else None
+        d, links = None if gone else self.domain(), self.links_changed()
+        table = self.layer.sublayer or self.layer.name
+        used = [f for f, n in self.start.items() if n and n == gone and links.get(f, gone) == gone]
+
+        def run(path):
+            if d:
+                gdb.write_domain(path, d)
+            for f, n in links.items():
+                gdb.assign_domain(path, table, f, n)
+            if gone:
+                for f in used:
+                    gdb.assign_domain(path, table, f, None)
+                gdb.delete_domain(path, gone)
+        return run
 
 
 def ramp_icon(name):
