@@ -50,7 +50,7 @@ jobs:
         run: >
           pyinstaller --noconfirm --windowed --name Pafta
           --collect-all pyogrio --collect-all rasterio --collect-all pyproj --collect-all shapely
-          --collect-all psycopg --collect-all psycopg_binary --collect-submodules scipy --collect-submodules sklearn --collect-all onnxruntime --collect-submodules skimage.morphology --collect-data skimage --add-data pafta/webmap.html:pafta
+          --collect-all psycopg --collect-all psycopg_binary --collect-submodules scipy --collect-submodules sklearn --collect-all onnxruntime --collect-all cv2 --collect-submodules skimage.morphology --collect-data skimage --add-data pafta/webmap.html:pafta
           --hidden-import lazrs --hidden-import csv --hidden-import sqlite3 --hidden-import statistics --hidden-import urllib.request
           --hidden-import xml.etree.ElementTree --hidden-import zipfile --hidden-import shutil --hidden-import glob
           --hidden-import random --hidden-import smtplib --hidden-import email.message --hidden-import scipy.stats

@@ -24,6 +24,7 @@ from . import raster, script, tools
 from .georefui import GeorefWindow
 from .layoutui import LayoutWindow
 from .modelui import ModelWindow
+from . import droneui
 from .shareui import FlowPanel, Sharing
 from .timeui import TimeBar
 from .toolui import BatchDialog, History, PluginDialog, PythonPanel, Toolbox, ToolForm
@@ -288,6 +289,7 @@ class MainWindow(QMainWindow):
             if family != "Raster":
                 m = self.menuBar().addMenu(family)
             if family == "Görüntü":
+                act(m, "Drone fotoğraflarını işle…", lambda: droneui.open_dialog(self))
                 act(m, "Coğrafi referansla…", self.georeference)
             if family == "Ağ ve konum":
                 act(m, "Haritada rota çiz", lambda: self.modes["route"].trigger(), "Ctrl+R")
@@ -1023,13 +1025,18 @@ class MainWindow(QMainWindow):
         if self._job:
             self._job.signals.text.emit(f"{n} / {total}: {text}")
 
-    def run(self, text, fn, then, fail=None):
-        """Uzun işi arka planda çalıştırır; bitince `then(sonuç)` çağrılır."""
+    def run(self, text, fn, then, fail=None, cancel=None):
+        """Uzun işi arka planda çalıştırır; bitince `then(sonuç)` çağrılır.
+
+        cancel: Vazgeç düğmesine basılınca çağrılır; işi `fn` kendisi durdurur."""
         if self._job or self.python.job:
             self.error("Başka bir işlem sürüyor. Bitmesini bekle.")
             return
-        dlg = QProgressDialog(text, "", 0, 0, self)
-        dlg.setCancelButton(None)
+        dlg = QProgressDialog(text, "Vazgeç", 0, 0, self)
+        if cancel is None:
+            dlg.setCancelButton(None)
+        else:
+            dlg.canceled.connect(lambda: (cancel(), self.message.setText("Durduruluyor…")))
         dlg.setWindowTitle("Pafta")
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(400)
@@ -2130,6 +2137,13 @@ def self_test():
         assert len(tools.execute("sector_ols", {"runway": way})[0].gdf) > 6
         assert len(tools.execute("sector_sheets", {"name": "I29-a1"})[0].gdf) == 1
         assert tools.execute("sector_seabed", {"r": core.open_raster(str(tmp / "kr.tif")), "fine": 2, "broad": 4}, str(tmp / "taban.tif"))[0].raster_classes
+        import cv2
+        from . import drone
+        spots = (np.random.default_rng(0).random((60, 80)) * 255).astype("u1").repeat(8, 0).repeat(8, 1)
+        cv2.imwrite(str(tmp / "foto.jpg"), spots)
+        photo = drone.read_photo(tmp / "foto.jpg")
+        drone._features(photo, 640)
+        assert len(photo.keys) > 500 and np.isnan(photo.lat) and droneui.DroneDialog(win).quality.count() == len(drone.QUALITY)
         import psycopg
         assert psycopg.pq.__impl__ == "binary"
         win.canvas.stop()
