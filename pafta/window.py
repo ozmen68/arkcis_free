@@ -12,10 +12,10 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QF
                                QTextBrowser)
 from html import escape
 
-from . import __version__, core, edit, gdb, online, render
+from . import __version__, core, edit, gdb, online, render, topology
 from . import layout as lay
 from .layoutui import LayoutWindow
-from .widgets import AttributeTable, DomainDialog, FormDialog, MapCanvas, StyleDialog
+from .widgets import AttributeTable, DomainDialog, FormDialog, MapCanvas, StyleDialog, TopologyDialog
 
 STYLE = """
 QMainWindow, QDialog { background: #f4f6f8; }
@@ -176,6 +176,9 @@ class MainWindow(QMainWindow):
         act(m, "Alan sil…", self.delete_field)
         act(m, "Alan hesapla…", self.calculate_field)
         act(m, "Tablo birleştir…", self.join_table)
+        m.addSeparator()
+        act(m, "Topoloji denetimi…", self.check_topology)
+        act(m, "Topoloji hatalarını düzelt", self.fix_topology)
         m.addSeparator()
         act(m, "Değer listeleri…", self.edit_domains)
         act(m, "Kurallara uymayanları seç", self.select_rule_problems)
@@ -505,6 +508,58 @@ class MainWindow(QMainWindow):
             return
         self.run("Kaynağa kaydediliyor…", lambda: edit.save_to_source(layer, self.layers), lambda backup: (
             self.sync(), self.message.setText(f"Kaydedildi. Yedek: {backup.name}")))
+
+    # --- topoloji
+    def check_topology(self):
+        vectors = [l for l in self.layers if l.kind == "vector"]
+        if not vectors:
+            return self.error("Önce bir vektör katman aç.")
+        dlg = TopologyDialog(self, vectors, self.current())
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        layer, other, rules = dlg.layer.currentData(), dlg.other.currentData(), dlg.rules()
+        ok, tol = self._try(core.to_float, dlg.tol.text())
+        if not ok or not self._try(lambda: rules or topology.check(layer, rules))[0]:
+            return None
+
+        def show(errors):
+            if errors.empty:
+                self.message.setText(f"{layer.name}: hata bulunmadı")
+                QMessageBox.information(self, "Pafta", "Seçilen kurallarda hata bulunmadı.")
+                return
+            out = core.Layer(f"Topoloji hataları: {layer.name}", errors)
+            out.color, out.width, out.size, out.checked_layer = "#d11f3a", 2.0, 9.0, layer
+            out.checked_states = [state]
+            self.add_layers([out])
+            self.message.setText(f"{len(errors)} hata bulundu. Tabloda seçip yakınlaşabilir ya da düzeltebilirsin.")
+        state = layer.gdf
+        self.run("Topoloji denetleniyor…", lambda: topology.check(layer, rules, other, tol), show)
+        return None
+
+    def fix_topology(self):
+        """Hata katmanındaki seçili (seçim yoksa tüm) hataları kaynağında düzeltir."""
+        errors = self.current()
+        layer = getattr(errors, "checked_layer", None)
+        if layer is None or layer not in self.layers:
+            return self.error("Katmanlar listesinden bir topoloji hata katmanı seç. Yoksa önce Topoloji denetimi yap.")
+        if not any(layer.gdf is s for s in errors.checked_states):  # kayıt sıraları kaymış olabilir
+            return self.error(f"“{layer.name}” denetimden sonra değişti. Önce yeniden denetle.")
+        mask = errors.selected.copy() if errors.selected.any() else np.ones(len(errors.gdf), bool)
+        mask &= (errors.gdf["durum"] == "açık").to_numpy()
+        fixable = [topology.RULES[k][0] for k in topology.FIXABLE]
+        mask &= errors.gdf["kural"].isin(fixable).to_numpy()
+        if not mask.any():
+            return self.error("Seçilenlerde kendiliğinden düzeltilebilecek açık hata yok. Bunları çizim araçlarıyla düzelt.")
+        count = len(layer.gdf)
+        ok, result = self._try(topology.fix, layer, errors.gdf[mask])
+        if ok and result[0]:
+            if len(layer.gdf) == count:
+                errors.checked_states.append(layer.gdf)
+            new = errors.gdf.copy()
+            new.loc[mask, "durum"] = "düzeltildi" if not result[1] else "yeniden denetle"
+            errors.edit(new, errors.selected)
+            self._edited(f"{result[0]} hata düzeltildi, {result[1]} atlandı. Yeniden denetlemen önerilir")
+        return None
 
     # --- veritabanı kuralları
     def _database(self):

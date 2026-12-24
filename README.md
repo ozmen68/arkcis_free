@@ -14,6 +14,7 @@ Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarım
 - **Tablo:** sıralama, seçim, hücre düzenleme, özniteliğe ve konuma göre seçim.
 - **Çizim ve düzenleme:** yeni katman, nokta/çizgi/alan çizimi, köşe düzenleme, taşıma, bölme, birleştirme, silme, yakalama, geri al ve yinele.
 - **Alanlar:** alan ekleme ve silme, ifadeyle alan hesaplama, ortak alanla tablo birleştirme.
+- **Veri kuralları:** değer listeleri, ilişkiler ve 12 topoloji kuralı; geçersiz geometri, yineleme, örtüşme ve boşlukları kendiliğinden düzeltme.
 - **Analiz:** tampon, kes, kesişim, birleşim, fark, kaynaştır, konuma göre birleştir ve diğerleri (11 araç).
 - **Çıktı:** PDF ya da PNG.
 
@@ -44,6 +45,8 @@ Testler: `pip install pytest`, ardından `python -m pytest`.
 
 - `pafta/core.py`: veri, analiz, proje dosyası (arayüzden bağımsız)
 - `pafta/edit.py`: geometri düzenleme, geri alma, alan hesaplama, kaynağa kayıt
+- `pafta/gdb.py`, `pafta/rowsave.py`: veritabanı kuralları ve kayıt bazında yazma
+- `pafta/topology.py`: topoloji kuralları ve düzeltme
 - `pafta/render.py`: harita çizimi
 - `pafta/symbology.py`: sınıflandırma ve renk rampaları
 - `pafta/online.py`: XYZ, WMS, WMTS, WFS

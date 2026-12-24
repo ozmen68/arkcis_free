@@ -9,7 +9,7 @@ from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolyg
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QStyledItemDelegate, QTableView, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
-from . import core, edit, gdb, render, symbology
+from . import core, edit, gdb, render, symbology, topology
 
 
 class _DrawSignals(QObject):
@@ -854,6 +854,57 @@ class StyleDialog(QDialog):
         l.name = self.name.text().strip() or l.name
         l.opacity = self.opacity.value() / 100
         l.min_scale, l.max_scale = self.min_scale.value(), self.max_scale.value()
+
+
+class TopologyDialog(QDialog):
+    """Denetlenecek katmanı ve kuralları seçtirir."""
+
+    def __init__(self, parent, layers, current):
+        super().__init__(parent)
+        self.setWindowTitle("Topoloji denetimi")
+        self.setMinimumWidth(460)
+        self.layer, self.other = QComboBox(), QComboBox()
+        for l in layers:
+            self.layer.addItem(l.name, l)
+            self.other.addItem(l.name, l)
+        self.layer.setCurrentIndex(layers.index(current) if current in layers else 0)
+        self.other.setCurrentIndex(1 if len(layers) > 1 and self.layer.currentIndex() == 0 else 0)
+        self.boxes = {}
+        form = QFormLayout(self)
+        form.addRow("Katman", self.layer)
+        for key, (title, _dims, _other) in topology.RULES.items():
+            self.boxes[key] = QCheckBox(title)
+            form.addRow("", self.boxes[key])
+        form.addRow("Diğer katman", self.other)
+        self.tol = QLineEdit()
+        form.addRow("Tolerans", self.tol)
+        note = QLabel("Tolerans katmanın birimindedir. Bundan ince örtüşme ve boşluklar hata sayılmaz.", wordWrap=True)
+        form.addRow(note)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Denetle")
+        buttons.button(QDialogButtonBox.Cancel).setText("Vazgeç")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+        self.layer.currentIndexChanged.connect(self._refresh)
+        for b in self.boxes.values():
+            b.toggled.connect(self._need_other)
+        self._refresh()
+
+    def _refresh(self):
+        l = self.layer.currentData()
+        fit = topology.rules_for(l)
+        for key, b in self.boxes.items():
+            b.setVisible(key in fit)
+            b.setChecked(False)
+        self.tol.setText(f"{topology.default_tolerance(l.gdf.crs):g}")
+        self._need_other()
+
+    def _need_other(self):
+        self.other.setEnabled(any(topology.RULES[r][2] for r in self.rules()))
+
+    def rules(self):
+        return [k for k, b in self.boxes.items() if b.isChecked()]
 
 
 class DomainDialog(QDialog):
