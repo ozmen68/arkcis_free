@@ -804,22 +804,40 @@ def pixels(layer, path, model_path, confidence=0.0, tile=512, bands=None, report
     _need(model, PIXEL)
     if not model.info:
         raise PaftaError("Bu model Pafta'da eğitilmemiş. “Derin öğrenme (ONNX)” aracını kullan.")
-    info, pad = model.info, 96 if model.info.get("arch") else 64
+    info, step = model.info, tile // 2 if model.info.get("arch") else tile * 3 // 4
     colors = info.get("colors") or ["#d9d9d9" if n == "Arka plan" else COLORS[i % len(COLORS)] for i, n in enumerate(info["classes"])]
+    ramp = np.minimum(np.arange(tile) + .5, tile - np.arange(tile) - .5) / (tile - step)
+    ramp = np.clip(ramp, 0, 1)**2 + 1e-4
+    weight = np.outer(ramp, ramp).astype("float32")      # parçanın ortası kenarından güvenilirdir; örtüşen yerler ağırlıkla ortalanır
+    n, side = len(info["classes"]), 8 * tile
     with _open(layer) as src, _grid(src, info, info["cell"], bands) as g:
         if info.get("byte"):
             g.to_byte()
-        jobs = list(_tiles(g, tile, pad))
+        lead = tile - step
+        rows, blocks = list(range(-lead, g.height, step)), list(range(0, g.width, side))
         with rasterio.open(path, "w", **_profile(g.width, g.height, g.transform, _crs(src), "int32", 0)) as dst:
-            for n, (c, r, w, h) in enumerate(jobs, 1):
-                x, ok = g.read(c - pad, r - pad, tile, tile)
-                cut = (slice(pad, pad + h), slice(pad, pad + w))
-                if ok[cut].any():
-                    p = model.run(x[None])[0][0]
-                    res = np.where(ok & (p.max(0) * 100 >= confidence), p.argmax(0) + 1, 0)
-                    dst.write(res[cut].astype("int32"), 1, window=Window(c, r, w, h))
-                if n % 10 == 0 or n == len(jobs):
-                    report(f"Sınıflandırılıyor: {n}/{len(jobs)}")
+            for done, x0 in enumerate(blocks):              # çok geniş görüntü sütun öbekleriyle işlenir
+                wide = min(side, g.width - x0)
+                total, full = np.zeros((n, tile, wide), "float32"), np.zeros((tile, wide), bool)
+                for k, r in enumerate(rows, 1):
+                    for c in range(x0 - lead, x0 + wide, step):
+                        x, ok = g.read(c, r, tile, tile)
+                        a, b = max(c, x0), min(c + tile, x0 + wide)
+                        here, there = slice(a - x0, b - x0), slice(a - c, b - c)
+                        if ok[:, there].any():
+                            if info.get("arch") and not ok.all():       # siyah boşluk su sanılmasın
+                                x[:, ~ok] = x[:, ok].mean(1)[:, None]
+                            total[:, :, here] += (model.run(x[None])[0][0] * weight)[:, :, there]
+                            full[:, here] |= ok[:, there]
+                    top = max(r, 0)                         # bu satırlara artık başka parça katkı vermez
+                    end = min(r + step, g.height)
+                    if end > top:
+                        p, ok = total[:, top - r:end - r], full[top - r:end - r]
+                        best = p.max(0) / np.maximum(p.sum(0), 1e-9)
+                        dst.write(np.where(ok & (best * 100 >= confidence), p.argmax(0) + 1, 0).astype("int32"), 1, window=Window(x0, top, wide, end - top))
+                    total = np.concatenate([total[:, step:], np.zeros((n, step, wide), "float32")], 1)
+                    full = np.concatenate([full[step:], np.zeros((step, wide), bool)])
+                    report(f"Sınıflandırılıyor: %{100 * (done + k / len(rows)) / len(blocks):.0f}")
             tag_classes(dst, [[i, n, colors[i - 1]] for i, n in enumerate(info["classes"], 1)])
     return _finish(path)
 

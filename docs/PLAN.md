@@ -47,7 +47,7 @@ Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pr
 - Drone işleme, aşağı bakan fotoğraflar içindir. Ortofotoda bina arkasında kalan yerler ayrıca denetlenmez, yüksek yapıların kenarı kayabilir. Kaplamalı 3B ağ model (mesh) üretilmez.
 - Drone kotları kontrol noktası verilmezse fotoğraftaki GPS yüksekliğine dayanır; bu yükseklik metrelerce sapabilir. Tek hat halindeki uçuşlar kontrol noktası ister.
 - Derin öğrenme işlemcide çalışır; Windows paketinde ekran kartı hızlandırması yoktur.
-- Hazır modeller ilk kullanımda huggingface.co adresinden iner. Arazi örtüsü modeli Fransa'da, ağaç modeli ABD'de eğitildi; Türkiye görüntüsünde denenmedi. Açık lisanslı hazır araç (otomobil) ve tek tek bina modeli bulunamadı.
+- Hazır modeller ilk kullanımda huggingface.co adresinden iner. Arazi örtüsü modeli Fransa'da, ağaç modeli ABD'de eğitildi; Türkiye görüntüsünde denenmedi. Arazi örtüsünde görüntünün boş alana komşu kenarları yanlış sınıfa (çoğunlukla suya) düşebilir. Açık lisanslı hazır araç (otomobil) ve tek tek bina modeli bulunamadı.
 - Ağaç modeli kendi örneklerine uyarlanamaz; uyarlama arazi örtüsü modelinden başlar.
 - Başka yazılımların modellerinden YOLO (v5, v8 ve sonrası) ile bölütleme ağları ONNX olarak açılır. ArcGIS'in `.dlpk` paketleri açılmaz. Nokta bulutu ve video üzerinde derin öğrenme yoktur.
 - Rotada kavşaklardaki dönüş yasakları, canlı trafik, saat aralığı ve toplu taşıma hesaba katılmaz. Araç planı tek depoyla ve en fazla 400 siparişle çalışır.

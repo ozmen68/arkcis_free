@@ -241,3 +241,22 @@ def test_library_window(win, monkeypatch):  # noqa: F811
     zooui.need(win, "arazi", lambda: ran.append(1))
     wait(win)
     assert ran and "98 MB" in asked[0] and "Etalab" in asked[0]
+
+
+def test_pixel_tiles_blend(tmp_path, scene, monkeypatch):
+    """Her pikseli rengine göre bilen modelde parça sınırı iz bırakmaz; çok geniş görüntü öbeklerle işlenir."""
+    class Net:
+        info = {"task": deep.PIXEL, "classes": ["çayır", "tarla"], "bands": [1, 2, 3], "cell": .5, "size": None}
+
+        def run(self, x):
+            hot = (x[0, 0] > 130).astype("float32")
+            p = np.stack([1 - hot, hot]) * .8 + .1
+            p[:, :3], p[:, :, :3] = np.array([.3, .7])[:, None, None], np.array([.3, .7])[:, None, None]      # kenarda yanılır
+            return [p[None]]
+    monkeypatch.setattr(deep, "Model", lambda path: Net())
+    with rasterio.open(scene.raster) as d:
+        real = (d.read(1) > 130) + 1
+    for tile in (512, 32):
+        out = deep.pixels(scene, tmp_path / f"{tile}.tif", "x", tile=tile)
+        with rasterio.open(out.raster) as d:
+            assert (d.read(1) == real).all() if tile == 32 else (d.read(1) == real).mean() > .999
