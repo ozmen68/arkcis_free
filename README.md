@@ -4,16 +4,17 @@ Windows için bağımsız, Türkçe masaüstü CBS uygulaması. ArcGIS Pro gerek
 
 Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarımı içermez.
 
-## Sürüm 0.3
+## Sürüm 0.4
 
 - **Veri:** `.gdb`, Shapefile, GeoPackage, GeoJSON, KML, DXF, GML, CSV ve GeoTIFF açar. `.gdb`, Shapefile, GeoPackage, GeoJSON ve CSV olarak kaydeder.
-- **Harita:** gezinme, ölçek, koordinat dönüşümü, uzunluk ve alan ölçümü. Çizim arka planda yapılır; çok büyük görüntülerin yalnızca ekrandaki kısmı okunur.
+- **Harita:** bir projede birden çok harita, gezinme, ölçek, koordinat dönüşümü, uzunluk ve alan ölçümü. Çizim arka planda yapılır; çok büyük görüntülerin yalnızca ekrandaki kısmı okunur.
 - **Sembol ve etiket:** kategori, dereceli renk ve boyut (doğal kırılma, eşit adet, eşit aralık, standart sapma), renk rampaları, tarama, çizgi ve nokta biçimleri, ifadeyle etiket, ölçeğe göre görünürlük.
 - **Çevrimiçi:** OpenStreetMap, XYZ, WMS, WMTS ve WFS katmanları.
 - **Sayfa düzeni:** sürükleyerek düzenlenen sayfalar; harita, lejant, tablo, ölçek, metin ve resim öğeleri; seri pafta.
 - **Tablo:** sıralama, seçim, hücre düzenleme, özniteliğe ve konuma göre seçim.
 - **Çizim ve düzenleme:** yeni katman, nokta/çizgi/alan çizimi, köşe düzenleme, taşıma, bölme, birleştirme, silme, yakalama, geri al ve yinele.
 - **Alanlar:** alan ekleme ve silme, ifadeyle alan hesaplama, ortak alanla tablo birleştirme.
+- **PostGIS:** tablo açma ve yükleme, çok kullanıcılı düzenleme, çakışma çözme, sürüm oluşturma ve ana tabloya aktarma. Parola diske yazılmaz.
 - **Veri kuralları:** değer listeleri, ilişkiler ve 12 topoloji kuralı; geçersiz geometri, yineleme, örtüşme ve boşlukları kendiliğinden düzeltme.
 - **Analiz:** tampon, kes, kesişim, birleşim, fark, kaynaştır, konuma göre birleştir ve diğerleri (11 araç).
 - **Çıktı:** PDF ya da PNG.
@@ -39,13 +40,14 @@ pip install -r requirements.txt
 python -m pafta
 ```
 
-Testler: `pip install pytest`, ardından `python -m pytest`.
+Testler: `pip install pytest`, ardından `python -m pytest`. PostGIS testleri için `PAFTA_PG=sunucu:kapı:veritabanı:kullanıcı:parola` tanımla. Bu testler `dene` ve `pafta` şemalarını siler; yalnızca boş bir deneme veritabanında çalıştır.
 
 ## Kod düzeni
 
 - `pafta/core.py`: veri, analiz, proje dosyası (arayüzden bağımsız)
 - `pafta/edit.py`: geometri düzenleme, geri alma, alan hesaplama, kaynağa kayıt
 - `pafta/gdb.py`, `pafta/rowsave.py`: veritabanı kuralları ve kayıt bazında yazma
+- `pafta/postgis.py`: PostGIS bağlantısı, çakışma denetimi ve sürümler
 - `pafta/topology.py`: topoloji kuralları ve düzeltme
 - `pafta/render.py`: harita çizimi
 - `pafta/symbology.py`: sınıflandırma ve renk rampaları

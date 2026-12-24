@@ -16,8 +16,8 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 1. Görüntüle ve analiz et | Veri açma, harita, katman, tablo, 11 analiz aracı, tek sayfa çıktı | Hazır (0.1) |
 | 2. Düzenle | Çizim, köşe düzenleme, yakalama, geri alma, alan hesaplama, tablo birleştirme, kaynağa güvenli kayıt | Hazır (0.2) |
 | 3. Haritacılık | Dereceli semboller, sınıflandırma, ifadeyle etiket, sayfa düzeni, seri pafta, XYZ/WMS/WMTS/WFS | Hazır (0.3) |
-| 4. Veritabanı | Bir projede birden çok harita (3. aşamadan kaldı), alt tür ve alan tanım kümeleri, ilişki sınıfları, topoloji kuralları, PostGIS, çok kullanıcılı düzenleme ve sürümleme | Sırada |
-| 5. Raster ve arazi (Spatial Analyst) | Raster hesaplama, eğim, bakı, gölgeleme, eşyükselti, enterpolasyon, hidroloji, maliyet uzaklığı, yoğunluk | |
+| 4. Veritabanı | Çoklu harita, değer listeleri, ilişkiler, 12 topoloji kuralı, kayıt bazında kaynağa yazma, PostGIS, çok kullanıcılı düzenleme ve sürümler | Hazır (0.4) |
+| 5. Raster ve arazi (Spatial Analyst) | Raster hesaplama, eğim, bakı, gölgeleme, eşyükselti, enterpolasyon, hidroloji, maliyet uzaklığı, yoğunluk | Sırada |
 | 6. Otomasyon | Araç kutusu, model kurucu, Python penceresi, toplu işlem, eklenti sistemi | |
 | 7. Görüntü (Image Analyst, Reality) | Bant işlemleri, sınıflandırma, coğrafi referanslama, ortofoto, derin öğrenme | |
 | 8. Ağ ve konum (Network Analyst, StreetMap, Business Analyst, Territory Design) | Rota, hizmet alanı, tesis yerleştirme, adres eşleme, bölge tasarımı | |
@@ -27,6 +27,12 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 12. Sektör araçları (Indoors, Aviation, Maritime, Bathymetry, Linear Referencing, Topographic Mapping) | Bina içi, havacılık, denizcilik, batimetri, doğrusal referans, topoğrafik üretim | |
 
 Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pro/latest/get-started/overview-of-extensions-in-arcgis-pro.html) alındı. Aşama sırası bizim kararımız: sonraki aşamalar öncekilerin üzerine kurulur.
+
+## Bilinen eksikler
+
+- Var olan alt türler okunur, uygulanır ve korunur; yeni alt tür oluşturulamaz. ArcGIS'in iç sistem tablosunu değiştirmek gerekir ve sonucu ArcGIS'te doğrulayamıyoruz.
+- ArcGIS topolojisine ya da ağına bağlı, eğri ya da M değerli katmanlarda geometri değişikliği kaynağa yazılmaz.
+- `.gdb` içindeki 3B multipatch katmanlar henüz açılmaz (9. aşama).
 
 ## Dış veriye ya da hizmete bağlı olanlar
 

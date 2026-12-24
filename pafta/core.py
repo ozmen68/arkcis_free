@@ -644,8 +644,11 @@ def location_mask(a, b, predicate="intersects"):
 
 
 # --- proje ----------------------------------------------------------------
-def save_project(path, layers, crs, extent, layouts=()):
+def save_project(path, layers, crs, extent, layouts=(), name="Harita 1", others=(), active=0):
+    """`others`: ilk harita dışındaki haritalar, (ad, katmanlar, crs, görünüm) olarak."""
     path = Path(path)
+    groups = [layers, *(o[1] for o in others)]
+    layers = [l for g in groups for l in g]
     data_path = path.with_name(path.stem + "_veri.gpkg")
     memory = [l for l in layers if l.dirty and not l.raster]
     stored = {}
@@ -677,7 +680,12 @@ def save_project(path, layers, crs, extent, layouts=()):
         item["raster"] = bool(layer.raster)
         item["crs"] = layer.gdf.crs.to_wkt() if layer.gdf is not None and layer.gdf.crs else None
         items.append(item)
-    body = {"pafta": 1, "crs": crs.to_wkt() if crs else None, "extent": extent, "layers": items, "layouts": list(layouts)}
+    ends = np.cumsum([len(g) for g in groups])
+    parts = [items[e - len(g):e] for e, g in zip(ends, groups)]
+    body = {"pafta": 1, "name": name, "crs": crs.to_wkt() if crs else None, "extent": extent, "layers": parts[0],
+            "layouts": list(layouts), "active": active,
+            "maps": [{"name": n, "crs": c.to_wkt() if c else None, "extent": e, "layers": part}
+                     for (n, _, c, e), part in zip(others, parts[1:])]}
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(body, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, path)
@@ -687,20 +695,36 @@ def project_servers(path):
     """Projedeki PostGIS bağlantıları; parolaları sormak için."""
     from . import postgis
     try:
-        items = json.loads(Path(path).read_text(encoding="utf-8"))["layers"]
+        body = json.loads(Path(path).read_text(encoding="utf-8"))
+        items = [i for g in (body, *body.get("maps", [])) for i in g["layers"]]
         return list(dict.fromkeys(postgis.server_of(i["postgis"]) for i in items if i.get("postgis")))
     except (ValueError, KeyError, TypeError, OSError):  # bozuk dosyayı load_project açıklar
         return []
 
 
 def load_project(path):
-    """(katmanlar, crs, görünüm, açılamayanlar, sayfa düzenleri)"""
+    """İlk harita: (katmanlar, crs, görünüm, açılamayanlar, sayfa düzenleri)"""
+    maps, missing, layouts, _ = load_maps(path)
+    return (*maps[0][1:], missing, layouts)
+
+
+def load_maps(path):
+    """([(ad, katmanlar, crs, görünüm)], açılamayanlar, sayfa düzenleri, etkin harita)"""
     path = Path(path)
     try:
         body = json.loads(path.read_text(encoding="utf-8"))
-        items = body["layers"]
+        groups = [body, *body.get("maps", [])]
+        maps, missing = [], []
+        for n, g in enumerate(groups, 1):
+            layers, bad = _load_layers(path, g["layers"])
+            missing += bad
+            maps.append((g.get("name") or f"Harita {n}", layers, CRS.from_wkt(g["crs"]) if g.get("crs") else None, g.get("extent")))
     except (ValueError, KeyError, OSError) as exc:
         raise PaftaError(f"Proje dosyası okunamadı: {path.name}") from exc
+    return maps, missing, body.get("layouts", []), min(int(body.get("active", 0)), len(maps) - 1)
+
+
+def _load_layers(path, items):
     layers, missing = [], []
     for item in items:
         if item.get("online"):
@@ -732,8 +756,7 @@ def load_project(path):
         elif layer.gdf is not None and layer.gdf.crs is None and item.get("crs"):
             layer.gdf = layer.gdf.set_crs(CRS.from_wkt(item["crs"]))
         layers.append(layer)
-    crs = CRS.from_wkt(body["crs"]) if body.get("crs") else None
-    return layers, crs, body.get("extent"), missing, body.get("layouts", [])
+    return layers, missing
 
 
 def _apply_style(layer, item):

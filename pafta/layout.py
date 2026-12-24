@@ -29,7 +29,8 @@ def item(kind, x, y, w, h, **extra):
     return {"kind": kind, "x": x, "y": y, "w": w, "h": h, **base, **extra}
 
 
-def default(name, title="", extent=None, page="A4", portrait=False):
+def default(name, title="", extent=None, page="A4", portrait=False, source=""):
+    """`source`: projedeki haritanın adı; boşsa ilk harita."""
     layout = {"name": name, "page": page, "portrait": portrait, "items": [], "series": None}
     W, H = page_size(layout)
     m, side = 10, 0 if portrait else 58
@@ -53,24 +54,35 @@ def default(name, title="", extent=None, page="A4", portrait=False):
         add(item("text", x, H - m - 13, side, 13, text="Ölçek {ölçek}\n{koordinat}", size=2.8))
     if title:
         add(item("text", m, m - 2, W - 2 * m, 11, text=title, size=7, bold=True))
+    for it in layout["items"]:
+        if source and it["kind"] in ("map", "legend"):
+            it["source"] = source
     return layout
 
 
 class Context:
     """Çizim için gereken proje bilgisi; seri paftada her sayfa için yenilenir."""
 
-    def __init__(self, layers, crs, project="", extent=None, series_name="", page=1, pages=1, fallback=None):
+    def __init__(self, layers, crs, project="", extent=None, series_name="", page=1, pages=1, fallback=None, sources=None):
         self.layers, self.crs, self.project = layers, crs, project
         self.extent, self.series_name = extent, series_name
         self.page, self.pages, self.fallback = page, pages, fallback
+        self.sources = sources or {}  # harita adı -> (katmanlar, koordinat sistemi, görünüm)
         self.errors = []
 
+    def of(self, it):
+        """Öğenin gösterdiği proje haritası: (katmanlar, koordinat sistemi, görünüm)"""
+        found = self.sources.get((it or {}).get("source"))
+        # eski düzenlerde harita adı yok: projenin ilk haritası
+        return found or next(iter(self.sources.values()), (self.layers, self.crs, self.fallback))
+
     def map_extent(self, layout, it, first=True):
-        ext = (self.extent if first and self.extent else it["extent"]) or self.fallback or (0, 0, 1, 1)
+        _, crs, fallback = self.of(it)
+        ext = (self.extent if first and self.extent else it["extent"]) or fallback or (0, 0, 1, 1)
         cx, cy = (ext[0] + ext[2]) / 2, (ext[1] + ext[3]) / 2
         res = max((ext[2] - ext[0]) / it["w"], (ext[3] - ext[1]) / it["h"])  # harita birimi / mm
         if it["scale"]:
-            res = it["scale"] / 1000 / render.metres_per_unit(self.crs, cy)
+            res = it["scale"] / 1000 / render.metres_per_unit(crs, cy)
         return (cx - res * it["w"] / 2, cy - res * it["h"] / 2, cx + res * it["w"] / 2, cy + res * it["h"] / 2)
 
     def maps(self, layout):
@@ -82,16 +94,21 @@ class Context:
             return None
         index = min(index, len(maps) - 1)
         ext = self.map_extent(layout, maps[index], index == 0)
-        return (ext[2] - ext[0]) / maps[index]["w"] * 1000 * render.metres_per_unit(self.crs, (ext[1] + ext[3]) / 2)
+        return (ext[2] - ext[0]) / maps[index]["w"] * 1000 * render.metres_per_unit(self.of(maps[index])[1], (ext[1] + ext[3]) / 2)
 
     def visible(self, layout, it=None):
-        hidden = set((it or (self.maps(layout) or [{"hidden": []}])[0])["hidden"])
-        return [l for l in self.layers if l.visible and l.name not in hidden]
+        maps = self.maps(layout)
+        if it is None or it["kind"] != "map":  # lejant, aynı haritayı gösteren ilk öğeye uyar
+            name = (it or {}).get("source")
+            it = next((m for m in maps if name and m.get("source") == name), it if name else maps[0] if maps else None)
+        hidden = set((it or {}).get("hidden", ()))
+        return [l for l in self.of(it)[0] if l.visible and l.name not in hidden]
 
     def fill(self, layout, text):
         scale = self.scale_of(layout)
+        crs = self.of((self.maps(layout) or [None])[0])[1]
         values = {"ölçek": f"1:{round(scale):,}".replace(",", ".") if scale else "", "tarih": date.today().strftime("%d.%m.%Y"),
-                  "proje": self.project, "koordinat": self.crs.name if self.crs else "Koordinat sistemi tanımsız",
+                  "proje": self.project, "koordinat": crs.name if crs else "Koordinat sistemi tanımsız",
                   "pafta": self.series_name, "sayfa": str(self.page), "sayfa_sayısı": str(self.pages)}
         return re.sub(r"\{(\w+)\}", lambda m: values.get(m[1], m[0]), text)
 
@@ -113,7 +130,7 @@ def draw_item(p, layout, it, ctx, mm, dpi):
         layers = ctx.visible(layout, it)
         p.save()
         p.setClipRect(QRectF(0, 0, w, h), Qt.IntersectClip)
-        ctx.errors += render.draw_map(p, layers, ctx.crs, ext, w, h, dpi / 96, selection=False)
+        ctx.errors += render.draw_map(p, layers, ctx.of(it)[1], ext, w, h, dpi / 96, selection=False)
         render.draw_attribution(p, layers, w, h, dpi / 96)
         p.restore()
         if it["frame"]:
@@ -126,7 +143,7 @@ def draw_item(p, layout, it, ctx, mm, dpi):
         align = {"sol": Qt.AlignLeft, "orta": Qt.AlignHCenter, "sağ": Qt.AlignRight}[it["align"]]
         p.drawText(QRectF(0, 0, w, h), int(align | Qt.AlignTop | Qt.TextWordWrap), ctx.fill(layout, it["text"]))
     elif kind == "legend":
-        _legend(p, it, ctx.visible(layout), w, h, mm, dpi)
+        _legend(p, it, ctx.visible(layout, it), w, h, mm, dpi)
     elif kind == "scalebar":
         _scalebar(p, it, ctx.scale_of(layout, it["map"]), w, mm)
     elif kind == "north":
@@ -153,7 +170,7 @@ def draw_item(p, layout, it, ctx, mm, dpi):
         p.setBrush(QColor(it["fill"]) if it["fill"] else Qt.NoBrush)
         p.drawRect(QRectF(0, 0, w, h))
     elif kind == "table":
-        _table(p, it, ctx.layers, w, h, mm)
+        _table(p, it, [*ctx.of(it)[0], *(l for s in ctx.sources.values() for l in s[0])], w, h, mm)
 
 
 def _legend(p, it, layers, w, h, mm, dpi):
@@ -254,9 +271,12 @@ def draw_page(p, layout, ctx, dpi):
         p.restore()
 
 
-def series_pages(layout, layers, crs):
+def series_pages(layout, layers, crs, sources=None):
     """Seri paftanın sayfaları: (ad, görünüm)."""
     s = layout["series"]
+    first = next((i for i in layout["items"] if i["kind"] == "map"), {})
+    sources = sources or {}
+    layers, crs, _ = sources.get(first.get("source")) or next(iter(sources.values()), (layers, crs, None))
     layer = next((l for l in layers if l.name == s["layer"]), None)
     if layer is None or layer.kind != "vector":
         raise PaftaError(f"Seri paftanın katmanı projede yok: {s['layer']}")
@@ -277,9 +297,9 @@ def series_pages(layout, layers, crs):
     return out
 
 
-def export(layout, path, layers, crs, project="", fallback=None, dpi=200, progress=None):
+def export(layout, path, layers, crs, project="", fallback=None, dpi=200, progress=None, sources=None):
     """Sayfayı ya da seri paftayı yazar; çizim uyarılarını döndürür."""
-    pages = series_pages(layout, layers, crs) if layout["series"] else [("", None)]
+    pages = series_pages(layout, layers, crs, sources) if layout["series"] else [("", None)]
     pdf = path.lower().endswith(".pdf")
     if not pdf and len(pages) > 1:
         raise PaftaError("Seri pafta tek dosyada yalnızca PDF olarak alınır.")
@@ -303,7 +323,7 @@ def export(layout, path, layers, crs, project="", fallback=None, dpi=200, progre
         for n, (name, ext) in enumerate(pages, 1):
             if n > 1:
                 dev.newPage()
-            ctx = Context(layers, crs, project, ext, name, n, len(pages), fallback)
+            ctx = Context(layers, crs, project, ext, name, n, len(pages), fallback, sources)
             draw_page(p, layout, ctx, dpi)
             errors += ctx.errors
             if progress:

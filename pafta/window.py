@@ -1,4 +1,5 @@
 """Ana pencere."""
+import copy
 import sys
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from PySide6.QtCore import QObject, QRunnable, QSettings, QSize, Qt, QThreadPool
 from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QFileDialog, QInputDialog, QLabel,
                                QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressDialog,
-                               QTextBrowser)
+                               QTabBar, QTextBrowser, QVBoxLayout, QWidget)
 from html import escape
 
 from . import __version__, core, edit, gdb, online, postgis, render, topology
@@ -51,10 +52,23 @@ class _Job(QRunnable):
         self.signals.done.emit(result, error)
 
 
+class MapDoc:
+    """Projedeki bir harita: katmanları, koordinat sistemi ve son görünümü."""
+
+    def __init__(self, name, layers=None, crs=None, view=None):
+        self.name, self.layers, self.crs, self.view = name, layers if layers is not None else [], crs, view
+
+
 class MainWindow(QMainWindow):
+    # katmanlar ve koordinat sistemi her zaman etkin haritanınkidir
+    layers = property(lambda self: self.maps[self.map_index].layers,
+                      lambda self, v: setattr(self.maps[self.map_index], "layers", v))
+    crs = property(lambda self: self.maps[self.map_index].crs,
+                   lambda self, v: setattr(self.maps[self.map_index], "crs", v))
+
     def __init__(self):
         super().__init__()
-        self.layers, self.crs = [], None
+        self.maps, self.map_index = [MapDoc("Harita 1")], 0
         self.project_path, self.modified, self._job = None, False, None
         self.history = edit.History()
         self.layouts, self.layout_windows = [], []
@@ -64,7 +78,17 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.setStyleSheet(STYLE)
         self.canvas = MapCanvas()
-        self.setCentralWidget(self.canvas)
+        self.tabs = QTabBar(movable=False, expanding=False, drawBase=False)
+        self.tabs.setToolTip("Haritalar. Ad değiştirmek için çift tıkla")
+        self.tabs.currentChanged.connect(lambda i: i >= 0 and self.show_map(i))
+        self.tabs.tabBarDoubleClicked.connect(lambda i: i >= 0 and self.rename_map())
+        middle = QWidget()
+        box = QVBoxLayout(middle)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(0)
+        box.addWidget(self.tabs)
+        box.addWidget(self.canvas, 1)
+        self.setCentralWidget(middle)
         self._docks()
         self._status()
         self._actions()
@@ -210,6 +234,10 @@ class MainWindow(QMainWindow):
             act(m, title + "…", lambda k=key: self.run_tool(k))
 
         m = self.menuBar().addMenu("Harita")
+        act(m, "Yeni harita…", self.new_map)
+        act(m, "Haritayı yeniden adlandır…", self.rename_map)
+        act(m, "Haritayı sil", self.delete_map)
+        m.addSeparator()
         act(m, "Harita koordinat sistemi…", self.choose_map_crs)
         full = act(m, "Tümünü göster", self.zoom_all, "Ctrl+0")
         m = self.menuBar().addMenu("Yardım")
@@ -403,6 +431,9 @@ class MainWindow(QMainWindow):
         layer = None if self._job else getattr(self.history, which)()
         if layer is None:
             return self.message.setText("Geri alınacak işlem yok" if which == "undo" else "Yinelenecek işlem yok")
+        home = next((i for i, m in enumerate(self.maps) if layer in m.layers), None)
+        if home is not None and home != self.map_index:  # değişiklik görünmeden geri alınmasın
+            self.show_map(home)
         if layer in self.layers and layer is not self.current():
             self.list.setCurrentRow(self.layers.index(layer))
         return self._edited("Geri alındı" if which == "undo" else "Yinelendi")
@@ -516,7 +547,7 @@ class MainWindow(QMainWindow):
                     "Yalnızca değişen kayıtlar yazılır; alt türler, ilişkiler ve diğer bilgiler korunur."
                     if layer.fids is not None else "Kayıt numaraları (FID) yeniden verilebilir.")):
             return
-        self.run("Kaynağa kaydediliyor…", lambda: edit.save_to_source(layer, self.layers), lambda backup: (
+        self.run("Kaynağa kaydediliyor…", lambda: edit.save_to_source(layer, self.all_layers()), lambda backup: (
             self.sync(), self.message.setText(f"Kaydedildi. Yedek: {backup.name}")))
 
     # --- PostGIS
@@ -740,7 +771,7 @@ class MainWindow(QMainWindow):
         return layer
 
     def _change_database(self, layer, change, text):
-        self.run("Veritabanı güncelleniyor…", lambda: edit.change_database(layer.path, self.layers, change),
+        self.run("Veritabanı güncelleniyor…", lambda: edit.change_database(layer.path, self.all_layers(), change),
                  lambda backup: (self.table.set_layer(self.current()),
                                  self.message.setText(f"{text}. Yedek: {backup.name}")))
 
@@ -810,7 +841,7 @@ class MainWindow(QMainWindow):
                 if here != layer.sublayer or mine not in layer.gdf:
                     continue
                 keys = layer.gdf.loc[layer.selected, mine].dropna()
-                for other in self.layers:
+                for other in self.all_layers():
                     if other is not layer and other.path and Path(other.path) == Path(layer.path) \
                             and other.sublayer == there and theirs in other.gdf:
                         other.selected = other.gdf[theirs].isin(keys).to_numpy()
@@ -902,6 +933,108 @@ class MainWindow(QMainWindow):
         self.crs_label.setText(f"  {core.crs_label(self.crs)}  ")
         self._title()
         self.canvas.refresh()
+
+    # --- haritalar
+    def all_layers(self):
+        return [l for m in self.maps for l in m.layers]
+
+    def sources(self, snapshot=False):
+        """Sayfa düzeni için: harita adı -> (katmanlar, koordinat sistemi, görünüm)"""
+        self.maps[self.map_index].view = list(map(float, self.canvas.extent()))
+        return {m.name: ([l.snapshot() for l in m.layers] if snapshot else m.layers, m.crs, m.view or core.DEFAULT_VIEW)
+                for m in self.maps}
+
+    def _tabs(self):
+        self.tabs.blockSignals(True)
+        while self.tabs.count():
+            self.tabs.removeTab(0)
+        for m in self.maps:
+            self.tabs.addTab(m.name)
+        self.tabs.setCurrentIndex(self.map_index)
+        self.tabs.setVisible(len(self.maps) > 1)
+        self.tabs.blockSignals(False)
+
+    def show_map(self, index, keep=True):
+        """Etkin haritayı değiştirir; önceki haritanın görünümünü saklar."""
+        if self._job:
+            return self._tabs()
+        if keep and 0 <= self.map_index < len(self.maps):
+            self.maps[self.map_index].view = list(map(float, self.canvas.extent()))
+        self.target = None
+        self.map_index = index
+        self._tabs()
+        self.sync(0)
+        view = self.maps[index].view
+        self.canvas.set_extent(view, 1.0) if view else self.zoom_all()
+        return None
+
+    def _free_name(self, name, skip=None):
+        name = name.strip()
+        if not name:
+            raise core.PaftaError("Haritaya bir ad ver.")
+        if any(m.name == name and m is not skip for m in self.maps):
+            raise core.PaftaError(f"“{name}” adında bir harita zaten var.")
+        return name
+
+    def new_map(self):
+        n = next(i for i in range(1, 9999) if f"Harita {i}" not in [m.name for m in self.maps])
+        dlg = FormDialog(self, "Yeni harita", [("name", "Ad", "text", f"Harita {n}"),
+                                               ("copy", "Etkin haritanın katmanlarını da ekle", "check", False)], ok="Oluştur")
+        if dlg.exec() != QDialog.Accepted:
+            return
+        v = dlg.values()
+        ok, name = self._try(self._free_name, v["name"])
+        if ok:
+            fresh = MapDoc(name)
+            if v["copy"]:
+                fresh.layers, fresh.crs = [copy_layer(l) for l in self.layers], self.crs
+                fresh.view = list(map(float, self.canvas.extent()))
+                for l in fresh.layers:
+                    l.history = self.history
+            self.maps.append(fresh)
+            self.show_map(len(self.maps) - 1)
+            self.touch()
+
+    def rename_map(self):
+        m = self.maps[self.map_index]
+        text, ok = QInputDialog.getText(self, "Haritayı yeniden adlandır", "Ad:", text=m.name)
+        if ok:
+            ok, name = self._try(self._free_name, text, m)
+            if ok:
+                for layout in self.layouts:
+                    for it in layout["items"]:
+                        if it.get("source") == m.name:
+                            it["source"] = name
+                m.name = name
+                self._tabs()
+                self.touch()
+
+    def delete_map(self):
+        m = self.maps[self.map_index]
+        if len(self.maps) == 1:
+            return self.error("Projede en az bir harita kalmalı.")
+        used = [l["name"] for l in self.layouts if any(i.get("source") == m.name for i in l["items"])]
+        text = f"“{m.name}” haritası ve içindeki {len(m.layers)} katman projeden kaldırılsın mı? Kaynak dosyalar silinmez."
+        if any(l.dirty for l in m.layers):
+            text += "\nKaydedilmemiş veriler kaybolur."
+        if used:
+            text += f"\nBu haritayı gösteren sayfa düzenleri: {', '.join(used)}. Bunlar ilk haritayı gösterecek."
+        if not self.confirm(text):
+            return None
+        for layer in m.layers:
+            self.history.drop(layer)
+        self.canvas.layers = []
+        self.maps.pop(self.map_index)
+        for layout in self.layouts:
+            for it in layout["items"]:
+                if it.get("source") == m.name:
+                    it["source"] = self.maps[0].name
+                    if it["kind"] == "map":
+                        it["extent"] = None
+        self.map_index = 0
+        self.show_map(0, keep=False)
+        self.touch()
+        return None
 
     def _icon(self, layer):
         pix = QPixmap(18, 18)
@@ -1034,7 +1167,7 @@ class MainWindow(QMainWindow):
         return self.run("Veri okunuyor…", load, show)
 
     def pick_sublayers(self, name, subs):
-        from PySide6.QtWidgets import QDialogButtonBox, QVBoxLayout
+        from PySide6.QtWidgets import QDialogButtonBox
         dlg = QDialog(self)
         dlg.setWindowTitle(f"{name}: katman seç")
         dlg.resize(420, 420)
@@ -1351,7 +1484,8 @@ class MainWindow(QMainWindow):
             ("portrait", "Dikey", "check", False)], ok="Oluştur")
         if dlg.exec() == QDialog.Accepted:
             v = dlg.values()
-            layout = lay.default(v["name"].strip() or "Pafta", v["title"].strip(), self.canvas.extent(), v["page"], v["portrait"])
+            layout = lay.default(v["name"].strip() or "Pafta", v["title"].strip(), self.canvas.extent(), v["page"], v["portrait"],
+                                 self.maps[self.map_index].name)
             self.layouts.append(layout)
             self.touch()
             self.open_layout(layout)
@@ -1418,7 +1552,7 @@ class MainWindow(QMainWindow):
 
     # --- proje
     def ok_to_discard(self):
-        if not self.modified or not (self.layers or self.layouts):
+        if not self.modified or not (self.all_layers() or self.layouts):
             return True
         box = QMessageBox(QMessageBox.Question, "Pafta", "Projedeki değişiklikler kaydedilsin mi?", parent=self)
         save = box.addButton("Kaydet", QMessageBox.AcceptRole)
@@ -1432,8 +1566,10 @@ class MainWindow(QMainWindow):
     def new_project(self):
         if self.ok_to_discard():
             self._close_layouts()
-            self.layers, self.crs, self.project_path, self.modified, self.layouts = [], None, None, False, []
+            self.maps, self.map_index = [MapDoc("Harita 1")], 0
+            self.project_path, self.modified, self.layouts = None, False, []
             self.history.drop()
+            self._tabs()
             self.sync()
 
     def open_project(self, path=None):
@@ -1449,17 +1585,17 @@ class MainWindow(QMainWindow):
 
         def show(result):
             self._close_layouts()
-            self.layers, self.crs, ext, missing, self.layouts = result
+            maps, missing, self.layouts, active = result
+            self.maps, self.map_index = [MapDoc(*m) for m in maps], active
             self.history.drop()
-            for layer in self.layers:
+            for layer in self.all_layers():
                 layer.history = self.history
             self.project_path, self.modified = str(path), False
-            self.sync(0)
-            self.canvas.set_extent(ext, 1.0) if ext else self.zoom_all()
+            self.show_map(active, keep=False)
             if missing:
                 self.error("Açılamayan katmanlar var. Projeyi bu haliyle kaydedersen projeden çıkarılırlar:\n\n"
                            + "\n".join(missing))
-        self.run("Proje açılıyor…", lambda: core.load_project(path), show)
+        self.run("Proje açılıyor…", lambda: core.load_maps(path), show)
 
     def save_project(self, ask=False):
         path = self.project_path
@@ -1470,7 +1606,10 @@ class MainWindow(QMainWindow):
             if not path.lower().endswith(".pafta"):
                 path += ".pafta"
         try:
-            core.save_project(path, self.layers, self.crs, list(map(float, self.canvas.extent())), self.layouts)
+            self.maps[self.map_index].view = list(map(float, self.canvas.extent()))
+            first, *rest = self.maps
+            core.save_project(path, first.layers, first.crs, first.view, self.layouts, first.name,
+                              [(m.name, m.layers, m.crs, m.view) for m in rest], self.map_index)
         except (core.PaftaError, OSError) as exc:
             self.error(f"Proje kaydedilemedi.\n{exc}")
             return False
@@ -1510,6 +1649,14 @@ TOOLS = {
     "reproject": ("Koordinat dönüştür", "Koordinatları başka bir sisteme çevirir.",
                   [A, ("crs", "Hedef EPSG kodu", "text", "5254")], core.reproject),
 }
+
+
+def copy_layer(layer):
+    """Aynı veriyi ve görünümü taşıyan bağımsız katman."""
+    new = copy.copy(layer)
+    new.selected, new._cache = layer.selected.copy(), {}
+    new.cats, new.grad = copy.deepcopy(layer.cats), copy.deepcopy(layer.grad)
+    return new
 
 
 def self_test():

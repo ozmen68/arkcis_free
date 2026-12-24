@@ -138,13 +138,13 @@ class LayoutWindow(QMainWindow):
     def context(self):
         name, ext, n, total = self.preview or ("", None, 1, 1)
         o = self.owner
-        return lay.Context(o.layers, o.crs, o.project_name(), ext, name, n, total, o.canvas.extent())
+        return lay.Context(o.layers, o.crs, o.project_name(), ext, name, n, total, o.canvas.extent(), o.sources())
 
     def _load_preview(self):
         self.preview = None
         if self.layout_["series"]:
             try:
-                pages = lay.series_pages(self.layout_, self.owner.layers, self.owner.crs)
+                pages = lay.series_pages(self.layout_, self.owner.layers, self.owner.crs, self.owner.sources())
                 self.preview = (*pages[0], 1, len(pages))
                 self.info.setText(f"Seri pafta: {len(pages)} sayfa. Önizleme ilk sayfayı gösteriyor.")
             except PaftaError as exc:
@@ -227,10 +227,12 @@ class LayoutWindow(QMainWindow):
         d = it.data_
         pos = [("x", "Soldan (mm)", "number", d["x"]), ("y", "Üstten (mm)", "number", d["y"]),
                ("w", "Genişlik (mm)", "number", d["w"]), ("h", "Yükseklik (mm)", "number", d["h"])]
-        names = [l.name for l in self.owner.layers]
+        sources = self.owner.sources()
+        names = [l.name for l in (sources.get(d.get("source")) or next(iter(sources.values())))[0]]
+        maps = sorted(((n, n) for n in sources), key=lambda t: t[1] != d.get("source"))
         spec, note = [], ""
         if d["kind"] == "map":
-            spec = [("scale", "Sabit ölçek 1: (0: görünüme sığdır)", "number", d["scale"]),
+            spec = [("source", "Harita", "choice", maps), ("scale", "Sabit ölçek 1: (0: görünüme sığdır)", "number", d["scale"]),
                     ("frame", "Çerçeve", "check", d["frame"]),
                     ("hidden", "Gizlenecek katmanlar", "text", ", ".join(d["hidden"]))]
             note = "Katman adlarını virgülle ayır. Katmanlar: " + ", ".join(names)
@@ -241,14 +243,15 @@ class LayoutWindow(QMainWindow):
                     ("color", "Renk", "color", d["color"])]
             note = "Kendiliğinden dolanlar: {ölçek} {tarih} {proje} {koordinat} {pafta} {sayfa} {sayfa_sayısı}"
         elif d["kind"] == "legend":
-            spec = [("title", "Başlık", "text", d["title"]), ("size", "Yazı boyu (mm)", "number", d["size"])]
+            spec = [("source", "Harita", "choice", maps), ("title", "Başlık", "text", d["title"]),
+                    ("size", "Yazı boyu (mm)", "number", d["size"])]
         elif d["kind"] == "scalebar":
             n = len([i for i in self.layout_["items"] if i["kind"] == "map"])
             spec = [("map", "Harita", "choice", [(f"{i + 1}. harita", i) for i in range(max(1, n))])]
         elif d["kind"] == "box":
             spec = [("color", "Çizgi rengi", "color", d["color"])]
         elif d["kind"] == "table":
-            tables = [(l.name, l.name) for l in self.owner.layers if l.gdf is not None]
+            tables = [(l.name, l.name) for l in self.owner.all_layers() if l.gdf is not None]
             spec = [("layer", "Katman", "choice", sorted(tables, key=lambda t: t[1] != d["layer"])),
                     ("fields", "Alanlar", "text", ", ".join(d["fields"])), ("size", "Yazı boyu (mm)", "number", d["size"])]
             note = "Alan adlarını virgülle ayır; boşsa ilk dört alan kullanılır. Seçim varsa yalnızca seçili kayıtlar yazılır."
@@ -262,6 +265,10 @@ class LayoutWindow(QMainWindow):
         for key, low in (("w", 1), ("h", 1), ("size", 0.5), ("scale", 0)):
             if key in v:
                 v[key] = max(low, v[key])
+        if v.get("source") == next(iter(sources)) and not d.get("source"):
+            del v["source"]  # zaten ilk haritayı gösteriyor
+        if v.get("source") and v["source"] != d.get("source") and d["kind"] == "map":
+            v["extent"], v["hidden"] = list(map(float, sources[v["source"]][2])), []
         d.update(v)
         it.prepareGeometryChange()
         it._quiet = True
@@ -274,6 +281,7 @@ class LayoutWindow(QMainWindow):
         maps = [i for i in self.selected() if i.data_["kind"] == "map"] or [i for i in self.items() if i.data_["kind"] == "map"][:1]
         for i in maps:
             i.data_["extent"] = list(map(float, self.owner.canvas.extent()))
+            i.data_["source"] = self.owner.maps[self.owner.map_index].name
         self.changed()
         self.refresh_items()
 
@@ -306,7 +314,10 @@ class LayoutWindow(QMainWindow):
             self.rebuild()
 
     def edit_series(self):
-        vectors = [l for l in self.owner.layers if l.kind == "vector"]
+        first = next((i for i in self.layout_["items"] if i["kind"] == "map"), {})
+        every = self.owner.sources()
+        shown = every.get(first.get("source")) or next(iter(every.values()))
+        vectors = [l for l in shown[0] if l.kind == "vector"]
         s = self.layout_["series"] or {"layer": "", "field": "", "margin": 10.0}
         choices = [("Seri yok", "")] + [(l.name, l.name) for l in vectors]
         choices.sort(key=lambda c: c[1] != s["layer"])
@@ -348,7 +359,7 @@ class LayoutWindow(QMainWindow):
         o = self.owner
         try:
             errors = lay.export(copy.deepcopy(self.layout_), path, [l.snapshot() for l in o.layers], o.crs, o.project_name(),
-                                o.canvas.extent(), dpi, step)
+                                o.canvas.extent(), dpi, step, o.sources(True))
         except (PaftaError, OSError) as exc:
             o.error(str(exc))
             return False
