@@ -136,7 +136,7 @@ class Plugin:
         """`islev(**parametreler)` katman ya da GeoDataFrame döndürür. `cikti` verilirse araç raster üretir ve
         sonucu `cikti_yolu` parametresindeki .tif dosyasına yazar."""
         params = [tuple(p) + (None,) * (4 - len(p)) for p in parametreler]
-        known = (*tools.LAYERS, "field", "number_field", "number", "cell", "check", "choice", "text", "lines", "file")
+        known = (*tools.LAYERS, "field", "number_field", "fields", "number", "cell", "cell_m", "check", "choice", "text", "lines", "file")
         for key, _, kind, arg in params:
             if kind.split(":")[0] not in known:
                 raise PaftaError(f"{baslik}: “{kind}” diye bir parametre türü yok. Olanlar: {', '.join(known)}")

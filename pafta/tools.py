@@ -3,15 +3,16 @@
 Alan türleri
   raster, vector, points, roads, polygons, table, cloud : katman; dördüncü değer doluysa katman boş bırakılabilir
   rasters : en az iki rasterden oluşan sıralı liste
+  fields:katman : bir ya da daha çok sayı alanı
   field, number_field (":b" eki bağlı olduğu katmanı değiştirir) : alan adı; dördüncü değer doluysa boş olabilir
-  number, cell, check, choice, text, lines, formula, file : değer"""
+  number, cell (veri biriminde), cell_m (metre), check, choice, text, lines, formula, file : değer"""
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
-from . import core, edit, imagetools, nettools, rastertools, tools3d
+from . import core, edit, imagetools, nettools, network, rastertools, stattools, tools3d
 from .core import Layer, PaftaError
 
 LAYERS = ("raster", "vector", "points", "roads", "polygons", "table", "cloud")
@@ -144,7 +145,7 @@ for _group, _items in (("Vektör analizi", _VECTOR), ("Veri", _DATA)):
     for _key, (_title, _note, _params, _fn) in _items.items():
         register(Tool(_key, _group, _title, _note, _params, lambda v, p, fn=_fn: fn(v)))
 for _prefix, _family, _items in (("raster_", "Raster: ", rastertools.TOOLS), ("image_", "Görüntü: ", imagetools.TOOLS),
-                                 ("3d_", "3B: ", tools3d.TOOLS)):
+                                 ("3d_", "3B: ", tools3d.TOOLS), ("stat_", "İstatistik: ", stattools.TOOLS)):
     for _key, (_group, _title, _note, _params, _fn, _suffix, _ramp) in _items.items():
         register(Tool(_prefix + _key, _family + _group, _title, _note, _params, _fn, _suffix, _ramp))
 for _key, (_group, _title, _note, _params, _fn) in nettools.TOOLS.items():
@@ -168,16 +169,23 @@ def fits(layer, kind):
     return layer.kind == "vector" and (kind == "vector" or layer.geometry_name() == SHAPES[kind])
 
 
-def suggested_cell(layer):
+def suggested_cell(layer, metres=False):
+    """metres: katman derece birimindeyse bile metre döndürür."""
     if layer is None or layer.gdf is None or not len(layer.gdf):
         return 1.0
     b = layer.gdf.total_bounds
+    if metres and layer.gdf.crs is not None and np.isfinite(b).all():
+        try:
+            work = network.work_crs(layer.gdf)
+            b = layer.gdf.geometry.to_crs(work).total_bounds
+        except (RuntimeError, ValueError):      # alanın dışındaki koordinatlar
+            pass
     side = max(b[2] - b[0], b[3] - b[1])
     return core.round_step(side / 250) if np.isfinite(side) and side > 0 else 1.0
 
 
 def field_names(layer, kind):
-    return [str(f) for f in layer.fields if not kind.startswith("number_field") or core.is_number(layer.gdf[f])]
+    return [str(f) for f in layer.fields if not kind.startswith(("number_field", "fields")) or core.is_number(layer.gdf[f])]
 
 
 def check(tool, values):
@@ -200,6 +208,17 @@ def check(tool, values):
             v = list(v or [])
             if len(v) < 2 or not all(isinstance(x, Layer) and fits(x, "raster") for x in v):
                 raise PaftaError(f"{where} için en az iki raster seç.")
+        elif kind.startswith("fields"):
+            parent = values.get(tool.parent(kind))
+            v = [x.strip() for x in v.split(",") if x.strip()] if isinstance(v, str) else list(v or [])
+            if not v:
+                raise PaftaError(f"{where} için en az bir alan seç.")
+            if isinstance(parent, Layer):
+                known = {f: f for f in field_names(parent, kind)}
+                bad = [str(x) for x in v if str(x) not in known]
+                if bad:
+                    raise PaftaError(f"{where}: {parent.name} katmanında sayı alanı değil ya da yok: {', '.join(bad)}")
+                v = list(dict.fromkeys(str(x) for x in v))
         elif kind.startswith(("field", "number_field")):
             parent = values.get(tool.parent(kind))
             if v in (None, ""):
@@ -211,9 +230,9 @@ def check(tool, values):
                 if match is None:
                     raise PaftaError(f"{where}: {parent.name} katmanında “{v}” alanı yok.")
                 v = match
-        elif kind in ("number", "cell"):
+        elif kind in ("number", "cell", "cell_m"):
             if v is None:
-                v = suggested_cell(values.get(tool.parent(kind))) if kind == "cell" else arg
+                v = suggested_cell(values.get(tool.parent(kind)), kind == "cell_m") if kind != "number" else arg
             if isinstance(v, str):
                 try:
                     v = core.to_float(v)

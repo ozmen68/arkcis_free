@@ -45,9 +45,11 @@ class ToolForm(FormDialog):
                 pool = [*(picked or []), *(l for l in rasters if l not in (picked or []))]
                 fields.append((key, label, "checks", [(l.name, l, l in picked if picked else True) for l in pool]))
                 used.append(pool[0])
+            elif kind.startswith("fields"):
+                fields.append((key, label, "checks", []))
             elif kind.startswith(("field", "number_field")):
                 fields.append((key, label, "choice", []))
-            elif kind == "cell":
+            elif kind in ("cell", "cell_m"):
                 fields.append((key, label, "number", 1.0))
             elif kind == "file":
                 fields.append((key, label, "save", ("", CLOUD_FILTER if arg == ".laz" else VECTOR_FILTER)))
@@ -90,8 +92,11 @@ class ToolForm(FormDialog):
         layer = layer or self.widgets[parent].currentData()
         for key, kind, arg in self.linked[parent]:
             w = self.widgets[key]
-            if kind == "cell":
-                w.setValue(tools.suggested_cell(layer))
+            if kind in ("cell", "cell_m"):
+                w.setValue(tools.suggested_cell(layer, kind == "cell_m"))
+                continue
+            if kind.startswith("fields"):
+                w.fill([(f, f, False) for f in (tools.field_names(layer, kind) if layer else [])])
                 continue
             w.clear()
             if arg:
@@ -107,7 +112,10 @@ class ToolForm(FormDialog):
             w, v = self.widgets.get(key), preset[key]
             if w is None:
                 continue
-            if hasattr(w, "findData"):
+            if hasattr(w, "chosen"):
+                picked = [x.strip() for x in v.split(",")] if isinstance(v, str) else list(v or [])
+                w.fill([(str(d), d, d in picked) for d in sorted(w.data_, key=lambda d: picked.index(d) if d in picked else len(picked))])
+            elif hasattr(w, "findData"):
                 at = next((i for i in range(w.count()) if w.itemData(i) is v or (not isinstance(v, core.Layer) and w.itemData(i) == v)), -1)
                 if at >= 0:
                     w.setCurrentIndex(at)
@@ -227,7 +235,7 @@ class BatchDialog(QDialog):
 
     def _first_layer(self, *_):
         layer = next((i for i in self.items() if isinstance(i, core.Layer)), None)
-        keep = {k: self.form.widgets[k].currentData() for k, kind, _ in self.form.linked[self.key] if kind != "cell"}
+        keep = {k: (w.chosen() if hasattr(w := self.form.widgets[k], "chosen") else w.currentData()) for k, kind, _ in self.form.linked[self.key] if not kind.startswith("cell")}
         self.form.refill(self.key, layer)
         self.form._preset(keep)
 

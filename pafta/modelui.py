@@ -259,7 +259,7 @@ class StepForm(FormDialog):
                 x = {"from": x[0], "output": x[1]} if x else None
             elif kind == "rasters":
                 x = [{"from": a, "output": b} for a, b in x]
-            elif kind in ("number", "cell") and "{" not in x:
+            elif kind in ("number", "cell", "cell_m") and "{" not in x:
                 try:
                     x = tools.core.to_float(x) if x.strip() else None
                 except ValueError:

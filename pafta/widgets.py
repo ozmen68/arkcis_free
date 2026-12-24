@@ -638,6 +638,10 @@ class CheckList(QListWidget):
         self.setDragDropMode(QListWidget.InternalMove)
         self.setMaximumHeight(130)
         self.setToolTip("Sırayı değiştirmek için sürükle")
+        self.fill(items)
+
+    def fill(self, items):
+        self.clear()
         self.data_ = [d for _, d, _ in items]
         for n, (text, _, on) in enumerate(items):
             item = QListWidgetItem(text)

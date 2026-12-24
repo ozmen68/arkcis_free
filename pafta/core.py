@@ -82,6 +82,7 @@ class Layer:
         self.rules = None  # gdb.Rules: değer listeleri ve alt türler
         self.fids = None   # veritabanındaki kayıt numaraları; yeni nesnede -1
         self.geom_type = geom_type  # boş katmanda da türü bilmek için: Point, LineString, Polygon
+        self.mask = self._masked = None     # zaman çubuğu: yalnızca işaretli satırlar görünür
         self.set_data(gdf)
 
     # --- veri -----------------------------------------------------------
@@ -142,6 +143,17 @@ class Layer:
     def geoms(self, crs):
         """Harita koordinat sistemindeki geometriler ve uzamsal dizin."""
         key = crs.to_wkt() if crs else None
+        if self.mask is not None and len(self.mask) == len(self.gdf):
+            hit = self._masked
+            if hit is None or hit[0] is not self.mask or hit[1] != key or hit[2] is not self._cache:
+                arr, _, bounds = self._geoms(crs, key)
+                arr, bounds = arr.copy(), bounds.copy()
+                arr[~self.mask], bounds[~self.mask] = None, np.nan
+                hit = self._masked = (self.mask, key, self._cache, (arr, shapely.STRtree(arr), bounds))
+            return hit[3]
+        return self._geoms(crs, key)
+
+    def _geoms(self, crs, key):
         hit = self._cache.get(key)
         if hit is not None:
             return hit

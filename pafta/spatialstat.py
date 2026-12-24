@@ -155,6 +155,9 @@ def by_distance(d, x, steps=10, start=0.0, step=0.0):
 GROUPS = ["Yüksek-Yüksek küme", "Düşük-Düşük küme", "Yüksek-Düşük aykırı", "Düşük-Yüksek aykırı", "Anlamlı değil"]
 
 
+FINE = 9999
+
+
 def local_moran(x, w, tries=999, alpha=0.05, correct=True, seed=0):
     """Yerel Moran (LISA), koşullu yeniden dağıtımla p. (I, p, grup)"""
     w = row_standard(w).tocsr()
@@ -164,18 +167,25 @@ def local_moran(x, w, tries=999, alpha=0.05, correct=True, seed=0):
     count = np.diff(w.indptr)
     if count.max(initial=0) > 1000:
         raise PaftaError("Bir nesnenin 1.000'den fazla komşusu var. Uzaklığı azalt.")
-    big = np.zeros(n)
     r = np.random.default_rng(seed)
     size = max(1, int(count.max()))
     share = np.zeros((n, size))
     share[np.repeat(np.arange(n), count), np.concatenate([np.arange(c) for c in count]) if n else []] = w.data
-    for _ in range(tries):      # her nesneye kendisi dışından rastgele komşular
-        pick = r.integers(0, n - 1, size=size)
-        pick = (pick + r.integers(0, n - 1, size=n)[:, None]) % (n - 1)
-        pick += pick >= np.arange(n)[:, None]
-        big += z * (share * z[pick]).sum(1) >= i
-    low = np.minimum(big, tries - big)
-    p = (low + 1) / (tries + 1)
+
+    def beaten(rows, times):        # her nesneye kendisi dışından rastgele komşular
+        out = np.zeros(len(rows))
+        for _ in range(times):
+            pick = (r.integers(0, n - 1, size=size) + r.integers(0, n - 1, size=len(rows))[:, None]) % (n - 1)
+            pick += pick >= rows[:, None]
+            out += z[rows] * (share[rows] * z[pick]).sum(1) >= i[rows]
+        return out
+
+    big, made = beaten(np.arange(n), tries), np.full(n, tries)
+    if correct and tries < FINE:    # düzeltme, benzetim sayısının veremeyeceği kadar küçük p isteyebilir
+        rows = np.flatnonzero(np.minimum(big, tries - big) < 10)
+        big[rows] += beaten(rows, FINE - tries)
+        made[rows] = FINE
+    p = (np.minimum(big, made - big) + 1) / (made + 1)
     p[count == 0] = 1
     limit = fdr(p, alpha) if correct else alpha
     sure = p <= limit

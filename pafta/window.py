@@ -273,7 +273,7 @@ class MainWindow(QMainWindow):
 
         m = self.menuBar().addMenu("Raster")
         groups = {}
-        for family in ("Raster", "Görüntü", "Ağ ve konum", "3B"):
+        for family in ("Raster", "Görüntü", "Ağ ve konum", "3B", "İstatistik"):
             if family != "Raster":
                 m = self.menuBar().addMenu(family)
             if family == "Görüntü":
@@ -1495,7 +1495,8 @@ class MainWindow(QMainWindow):
                     self, "Pafta", f"{Path(path).name} zaten var. Üzerine yazılsın mı?") != QMessageBox.Yes:
                 return None
         entry = {"tool": key, "time": time.strftime("%d.%m %H:%M"),
-                 "values": {k: [{"layer": l.name} for l in x] if isinstance(x, list) else
+                 "values": {k: ", ".join(x) if isinstance(x, list) and all(isinstance(a, str) for a in x) else
+                            [{"layer": l.name} for l in x] if isinstance(x, list) else
                             {"layer": x.name} if isinstance(x, core.Layer) else x for k, x in v.items()}}
         if any(p[2] == "formula" for p in tool.params):
             entry["rasters"] = [l.name for l in rasters if f"[{l.name}" in v["text"]]
