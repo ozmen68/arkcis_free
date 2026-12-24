@@ -1,5 +1,8 @@
 """Görüntü araçlarının tanımları. Biçim rastertools.py ile aynıdır; "rasters" birden çok raster seçtirir."""
-from . import classtools, core, deep, imagery, zoo
+import re
+from pathlib import Path
+
+from . import changes, classtools, core, deep, imagery, sar, satellite, spectra, zoo
 
 R = ("r", "Görüntü", "raster", None)
 
@@ -56,6 +59,34 @@ def _outlines(v):
     return core.Layer(v["v"].name + " - sınırlar" + (f" ({lost} nesne çıkarılamadı)" if lost else ""), got)
 
 
+def _unmix(v, p):
+    if v["v"] is not None and not v["field"]:
+        raise core.PaftaError("Malzeme adlarının yazılı olduğu alanı seç.")
+    return _spectral(spectra.unmix(v["r"], p, v["v"], v["field"], v["count"]), v["r"].name + " - malzeme tayfları")
+
+
+def _say(text):
+    core.progress[0](text)
+
+
+def _change(v, p):
+    """Şiddet rasteri, çıktının yanına kendi adıyla yazılır."""
+    p = Path(p)
+    stem = re.sub(r"^\.(.+)\.\d+$", r"\1", p.stem)
+    second = next(q for q in (p.with_name(f"{stem}_siddet{i or ''}.tif") for i in range(999)) if not q.exists())
+    try:
+        return changes.detect(v["r"], v["after"], str(p), v["method"], v["strict"], v["least"], v["size"], second, _say)
+    except Exception:
+        second.unlink(missing_ok=True)
+        raise
+
+
+def _spectral(result, name):
+    return result[0], core.Layer(name, result[1])
+
+
+_META = ("scene", "Sahnenin metaveri dosyası", "open", "Landsat (*_MTL.txt) ya da Sentinel-2 (MTD_MSIL*.xml) (*.txt *.xml)")
+_SAR = ("r", "Radar görüntüsü", "raster", None)
 _BANDS = [("blue", "Mavi bant no", "number", 1), ("green", "Yeşil bant no", "number", 2), ("red", "Kırmızı bant no", "number", 3),
           ("nir", "Yakın kızılötesi bant no", "number", 4), ("swir", "Kısa dalga kızılötesi bant no", "number", 5)]
 
@@ -82,6 +113,59 @@ TOOLS = {
                "İndeks rasterleriyle (NDVI gibi) kullanmak uygundur.",
                [("r", "Önceki", "raster", None), ("after", "Sonraki", "raster", None), ("threshold", "Eşik (standart sapma)", "number", 2.0)],
                lambda v, p: imagery.change(v["r"], v["after"], p, v["threshold"]), "degisim", None),
+    "change_multi": ("Değişim", "Gelişmiş değişim algılama", "Aynı bantları taşıyan iki tarihin bütün bantlarını karşılaştırır. IR-MAD, iki görüntünün ışık ve pus farkından etkilenmez. "
+                     "Radar için log oranını seç. Sınıflı haritanın yanında değişim şiddeti de çıkar. CVA genelde en sade haritayı verir.",
+                     [("r", "Önceki", "raster", None), ("after", "Sonraki", "raster", None), ("method", "Yöntem", "choice", _choices((changes.METHODS[1], changes.METHODS[0], changes.METHODS[2]))), ("strict", "Kesinlik (%, 0: kendiliğinden)", "number", 99.9),
+                      ("least", "En küçük değişim (piksel)", "number", 10.0), ("size", "Radar için pencere", "number", 5.0)], _change, "degisim", None),
+    "equalize": ("Değişim", "Işınımı eşitle", "Sonraki görüntünün renklerini, değişmeyen yerlere bakarak öncekine uydurur. Tarihleri karşılaştırmadan ya da mozaikten önce yararlıdır.",
+                 [("r", "Örnek alınacak görüntü", "raster", None), ("after", "Uydurulacak görüntü", "raster", None)], lambda v, p: changes.equalize(v["r"], v["after"], p), "esit", None),
+    "trend": ("Değişim", "Zaman serisi eğilimi", "Dört ya da daha çok tarihte her pikselin artış ya da azalış eğilimini bulur (Mann-Kendall ve Sen eğimi). Listeyi eskiden yeniye sırala.",
+              [("list", "Tarihler (eskiden yeniye)", "rasters", None), ("strict", "Anlamlılık (%)", "number", 95.0)], lambda v, p: changes.trend(v["list"], p, v["strict"]), "egilim", None),
+    "reflectance": ("Uydu hazırlama", "Atmosferik düzeltme (Landsat, Sentinel-2)", "İndirilen sahneyi tek dosyada yüzey yansımasına (0-1) çevirir; bulut ve gölgeyi boş bırakır. "
+                    "Yüzey yansıması ürünlerinde (Landsat L2SP, Sentinel-2 L2A) yalnızca katsayılar uygulanır.",
+                    [_META, ("method", "Yöntem", "choice", _choices(satellite.METHODS)), ("mask", "Bulut ve gölge", "choice", [("boş bırak", True), ("olduğu gibi bırak", False)]),
+                     ("area", "Çalışma alanı", "polygons", "Bütün sahne")], lambda v, p: satellite.reflectance(v["scene"], p, v["method"], v["mask"], v["area"], _say), "yansima", None),
+    "dark": ("Uydu hazırlama", "Karanlık nesne düzeltmesi (herhangi görüntü)", "Metaveri dosyası olmayan görüntüde pus etkisini azaltır: her banttaki en karanlık yerin yansıması %1 sayılır.",
+             [R, ("gain", "Çarpan", "number", 1.0), ("offset", "Eklenen", "number", 0.0), ("sun", "Güneş yüksekliği (derece, 90: düzeltme yok)", "number", 90.0)],
+             lambda v, p: satellite.dark_object(v["r"], p, v["gain"], v["offset"], v["sun"]), "duzeltilmis", None),
+    "heat": ("Uydu hazırlama", "Yüzey sıcaklığı (Landsat)", "Isıl banttan yer yüzeyinin sıcaklığını °C olarak hesaplar; bitki örtüsüne göre yayma gücü düzeltilir.",
+             [_META, ("mask", "Bulut ve gölge", "choice", [("boş bırak", True), ("olduğu gibi bırak", False)])], lambda v, p: satellite.temperature(v["scene"], p, v["mask"], _say), "sicaklik", None),
+    "sharpen": ("Birleştir ve iyileştir", "Gelişmiş keskinleştirme", "Renkli görüntüye pankromatik bandın ayrıntısını ekler. Uyarlamalı Gram-Schmidt renkleri çoğu zaman en iyi korur.",
+                [("r", "Renkli görüntü", "raster", None), ("pan", "Pankromatik görüntü", "raster", None), ("method", "Yöntem", "choice", _choices(satellite.SHARPEN))],
+                lambda v, p: satellite.sharpen(v["r"], v["pan"], p, v["method"]), "keskin", None),
+    "sharpen_check": ("Birleştir ve iyileştir", "Keskinleştirme kalitesi", "Sonucu aslıyla karşılaştırır: ERGAS ve renk açısı küçük, korelasyon 1'e yakın olmalı.",
+                      [("r", "Renkli görüntü (aslı)", "raster", None), ("sharp", "Keskinleştirilmiş görüntü", "raster", None)],
+                      lambda v, p: core.Layer("Keskinleştirme kalitesi", satellite.sharpen_quality(v["r"], v["sharp"])), None, None),
+    "s1": ("Radar", "Sentinel-1 hazırla", "GRD ürününü kalibre eder, ısıl gürültüyü düşer ve haritaya oturtur. Zip'i aç, .SAFE klasöründeki manifest.safe dosyasını seç. "
+           "Dağlık yerde yükseklikten gelen kayma düzeltilmez.",
+           [("scene", "manifest.safe", "open", "Sentinel-1 (manifest.safe)"), ("kind", "Değer", "choice", _choices(sar.KINDS)), ("cell", "Hücre (m)", "number", 20.0),
+            ("area", "Çalışma alanı", "polygons", "Bütün görüntü")], lambda v, p: sar.sentinel1(v["scene"], p, v["kind"], v["cell"], v["area"], report=_say), "radar", None),
+    "despeckle": ("Radar", "Benek süz", "Radar görüntüsündeki tanecikli gürültüyü azaltır. Bakı sayısı 0 ise görüntüden bulunur.",
+                  [_SAR, ("kind", "Süzgeç", "choice", [(k, k) for k in (sar.FILTERS[1], sar.FILTERS[0], *sar.FILTERS[2:])]), ("size", "Pencere (tek sayı)", "number", 7.0), ("looks", "Bakı sayısı", "number", 0.0)],
+                  lambda v, p: sar.despeckle(v["r"], p, v["kind"], v["size"], v["looks"], _say), "suzulmus", None),
+    "despeckle_time": ("Radar", "Çok tarihli benek süz", "Aynı yerin birden çok tarihini birlikte süzer; ayrıntı daha iyi korunur. Doğrusal güç değerleri ister; her tarih bir bant olur.",
+                       [("list", "Tarihler", "rasters", None), ("size", "Pencere", "number", 7.0)], lambda v, p: sar.temporal(v["list"], p, v["size"]), "cok_tarih", None),
+    "db": ("Radar", "dB'ye çevir", "", [_SAR, ("back", "Yön", "choice", [("doğrusal güçten dB'ye", False), ("dB'den doğrusal güce", True)])], lambda v, p: sar.decibel(v["r"], p, v["back"]), "db", None),
+    "radar_mix": ("Radar", "Radar bileşimi ve bitki indeksi", "İki kutuplu görüntüden VV, VH, oran (dB) ve radar bitki indeksi bantlarını üretir; ilk üçü renkli gösterime uygundur.",
+                  [_SAR], lambda v, p: sar.composite(v["r"], p), "bilesim", None),
+    "water": ("Radar", "Su ve taşkın alanı", "Durgun su radar görüntüsünde karanlıktır. Eşik 0 ise görüntüden bulunur; kullanılan eşik dB olarak dosyada saklanır. Radar gölgesi ve asfalt da su sanılabilir.",
+              [_SAR, ("band", "Bant (VV önerilir)", "number", 1.0), ("threshold", "Eşik (dB, 0: kendiliğinden)", "number", 0.0), ("least", "En küçük alan (piksel)", "number", 30.0)],
+              lambda v, p: sar.water(v["r"], p, v["band"], v["threshold"], v["least"]), "su", None),
+    "spectral_match": ("Hiperspektral", "Tayf eşleştirerek sınıflandır", "Her pikseli tayfı en çok benzeyen örnek sınıfa verir. Açı yöntemi gölge ve ışık farkından etkilenmez.",
+                       [R, ("v", "Örnek alanlar", "vector", None), ("field", "Sınıf alanı", "field", None), ("method", "Ölçü", "choice", _choices(spectra.MATCH)), ("limit", "En büyük açı (derece) ya da fark, 0: sınırsız", "number", 0.0)],
+                       lambda v, p: spectra.match(v["r"], p, v["v"], v["field"], v["method"], v["limit"]), "tayf", None),
+    "spectral_seek": ("Hiperspektral", "Hedef malzeme ara", "Örneği verilen malzemenin her pikselde ne kadar bulunduğunu hesaplar; her sınıf bir bant olur, 1'e yakın değer güçlü eşleşmedir.",
+                      [R, ("v", "Hedef örnekleri", "vector", None), ("field", "Ad alanı", "field", None), ("method", "Yöntem", "choice", _choices(spectra.SEEK))],
+                      lambda v, p: spectra.seek(v["r"], p, v["v"], v["field"], v["method"]), "hedef", None),
+    "unmix": ("Hiperspektral", "Karışık pikselleri çöz", "Her pikselde malzemelerin payını (0-1) bulur. Örnek seçilmezse saf malzemeler görüntüden çıkarılır; tayfları tablo olarak eklenir.",
+              [R, ("v", "Malzeme örnekleri", "vector", "Görüntüden bul"), ("field", "Ad alanı", "field", "Seçilmedi"), ("count", "Malzeme sayısı (örnek yoksa)", "number", 4.0)],
+              lambda v, p: _unmix(v, p), "paylar", None),
+    "mnf": ("Hiperspektral", "Gürültüyü ayır (MNF)", "Bantları sinyal/gürültü oranına göre sıralı bileşenlere çevirir; ilk bileşenler bilgiyi taşır.",
+            [R, ("count", "Bileşen sayısı", "number", 5.0)], lambda v, p: spectra.mnf(v["r"], p, v["count"]), "mnf", None),
+    "anomaly": ("Hiperspektral", "Sıra dışı pikselleri bul (RX)", "Çevrenin genel tayfına benzemeyen yerleri öne çıkarır; örnek gerekmez.", [R], lambda v, p: spectra.anomaly(v["r"], p), "siradisi", None),
+    "continuum": ("Hiperspektral", "Sürekliliği gider", "Tayfı üst sargısına böler; minerallerin ve bitkinin soğurma çukurları karşılaştırılabilir olur.", [R], lambda v, p: spectra.continuum(v["r"], p), "sureklilik", None),
+    "spectrum": ("Hiperspektral", "Tayf tablosu", "Örnek alanların ortalama tayfını tabloya yazar. Tabloyu Grafik penceresinde çizgi olarak çizebilirsin.",
+                 [R, ("v", "Örnek alanlar", "vector", None), ("field", "Sınıf alanı", "field", None)], lambda v, p: core.Layer(v["r"].name + " - tayflar", spectra.spectrum(v["r"], v["v"], v["field"])), None, None),
     "cluster": ("Sınıflandır", "Eğitimsiz sınıflandır", "Benzer pikselleri kendiliğinden gruplar. Sınıf adlarını sonra Görünüm penceresinden verebilirsin.",
                 [R, ("classes", "Sınıf sayısı", "number", 6)], lambda v, p: imagery.cluster(v["r"], p, v["classes"]), "kume", None),
     "classify": ("Sınıflandır", "Eğitimli sınıflandır", "Her sınıf için görüntü üzerinde birkaç örnek alan çiz ve sınıf adını bir alana yaz.",

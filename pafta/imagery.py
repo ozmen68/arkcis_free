@@ -405,15 +405,15 @@ def cluster(layer, path, classes=6):
 CLASSIFIERS = ("rastgele orman", "en büyük olasılık", "destek vektör", "en yakın ortalama", "en yakın komşu", "gradyan artırma")
 
 
-def _training(src, training, field):
+def _training(src, training, field, least=2):
     """Eğitim nesnelerinin altındaki pikseller: (piksel, bant), kod, sınıf adları."""
     gdf = training.subset()
     gdf = gdf[gdf[field].notna() & gdf.geometry.notna() & ~gdf.geometry.is_empty]
     if src.crs is not None and gdf.crs is not None:
         gdf = gdf.to_crs(_crs(src))
     names = sorted(gdf[field].astype(str).unique())
-    if len(names) < 2:
-        raise PaftaError("Eğitim katmanında en az iki farklı sınıf olmalı.")
+    if len(names) < least:
+        raise PaftaError("Eğitim katmanında en az iki farklı sınıf olmalı." if least > 1 else "Örnek katmanı boş.")
     codes = {n: i for i, n in enumerate(names, 1)}
     x, y = [], []
     for geom, name in zip(gdf.geometry, gdf[field].astype(str)):

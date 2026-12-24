@@ -14,7 +14,7 @@ from test_raster import X, Y, dem, values, vec
 from shapely.geometry import box
 
 
-@pytest.mark.parametrize("key", [k for k in imagetools.TOOLS if k not in ("infer", "land", "trees", "outline")])
+@pytest.mark.parametrize("key", [k for k in imagetools.TOOLS if k not in ("infer", "land", "trees", "outline", "reflectance", "heat", "s1", "sharpen", "sharpen_check", "trend")])
 def test_every_image_tool_from_the_menu(win, tmp_path, monkeypatch, key):  # noqa: F811
     s, _ = scene(tmp_path)
     other, _ = scene(tmp_path, seed=5, name="s2")
@@ -61,11 +61,15 @@ def test_every_image_tool_from_the_menu(win, tmp_path, monkeypatch, key):  # noq
                 d.widgets[k].setCurrentIndex(d.widgets[k].findText(l.name))
         if "crs" in d.widgets:
             d.widgets["crs"].setText("4326")
+        if key == "unmix":
+            d.widgets["field"].setCurrentIndex(d.widgets["field"].findText("tür"))
+        if key == "mnf":
+            d.widgets["count"].setValue(3)
         return QDialog.Accepted
     monkeypatch.setattr(widgets.FormDialog, "exec", accept)
     win.run_tool("image_" + key)
     idle(win)
-    assert win.errors == [] and len(win.layers) == 4 + len(extra) + (key in ("class_changes", "object_accuracy"))
+    assert win.errors == [] and len(win.layers) == 4 + len(extra) + (key in ("class_changes", "object_accuracy", "change_multi", "unmix"))
     entry = win.log.entries[-1]
     m = model.from_history([entry])
     assert model.problems(m) == []

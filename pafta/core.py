@@ -572,9 +572,13 @@ def open_raster(path) -> Layer:
         raise PaftaError(f"Raster okunamadı: {Path(path).name}\n{exc}") from exc
     layer = Layer(Path(path).stem, path=path, raster=str(path))
     with rasterio.open(path) as src:
+        described = src.descriptions
         classes = src.tags(1).get("PAFTA_SINIFLAR") if src.count == 1 else None
     if classes:
         layer.raster_classes = [[float(v), str(n), str(c)] for v, n, c in json.loads(classes)]
+    names = [str(d or "").lower() for d in described]
+    if len(names) > 2 and all(sum(n.startswith(c) for n in names) == 1 for c in ("kırmızı", "yeşil", "mavi")):     # doğal renk
+        layer.raster_stretch([next(i for i, n in enumerate(names, 1) if n.startswith(c)) for c in ("kırmızı", "yeşil", "mavi")])
     layer.raster_stretch()  # her çizimde yeniden hesaplanmasın
     return layer
 

@@ -28,7 +28,7 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 13. Drone (Reality) | Drone fotoğraflarından nokta bulutu, yüzey modeli ve ortofoto | Hazır (0.13) |
 | 14. Derin öğrenme ve sınıflandırma | Örnek çizme, model eğitme, nesne algılama, piksel ve nesne tabanlı sınıflandırma, doğruluk | Hazır (0.14) |
 | 15. Hazır modeller | Önceden eğitilmiş arazi örtüsü, ağaç ve sınır modelleri; tıklayarak çizim; hazır modeli kendi örneklerine uyarlama | Hazır (0.15) |
-| 16. İleri görüntü işleme | Atmosferik düzeltme, radar (SAR), hiperspektral analiz, Gram-Schmidt ve diğer keskinleştirme yöntemleri, gelişmiş değişim algılama | Sırada |
+| 16. İleri görüntü işleme | Atmosferik düzeltme, radar (SAR), hiperspektral analiz, Gram-Schmidt ve diğer keskinleştirme yöntemleri, gelişmiş değişim algılama | Hazır (0.16) |
 
 Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pro/latest/get-started/overview-of-extensions-in-arcgis-pro.html) alındı. Aşama sırası bizim kararımız: sonraki aşamalar öncekilerin üzerine kurulur.
 
@@ -50,6 +50,11 @@ Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pr
 - Hazır modeller ilk kullanımda huggingface.co adresinden iner. Arazi örtüsü modeli Fransa'da, ağaç modeli ABD'de eğitildi; Türkiye görüntüsünde denenmedi. Arazi örtüsünde görüntünün boş alana komşu kenarları yanlış sınıfa (çoğunlukla suya) düşebilir. Açık lisanslı hazır araç (otomobil) ve tek tek bina modeli bulunamadı.
 - Ağaç modeli kendi örneklerine uyarlanamaz; uyarlama arazi örtüsü modelinden başlar.
 - Başka yazılımların modellerinden YOLO (v5, v8 ve sonrası) ile bölütleme ağları ONNX olarak açılır. ArcGIS'in `.dlpk` paketleri açılmaz. Nokta bulutu ve video üzerinde derin öğrenme yoktur.
+- Atmosferik düzeltme karanlık nesne yöntemidir (DOS, COST). İstanbul'da resmî Sentinel-2 yüzey yansımasıyla korelasyon 0,92-0,97 çıktı; ama değerler görünür bantlarda yaklaşık 0,01-0,03, kısa dalga kızılötesinde 0,04 düşük kaldı. Kesin değer gereken işte Landsat L2SP ya da Sentinel-2 L2A ürünü kullanılmalı; program bunları da açar.
+- Yüzey sıcaklığı tek ısıl bantla ve havadaki nem hesaba katılmadan bulunur; gerçek sıcaklıktan birkaç derece düşük çıkabilir.
+- Radar: yalnızca Sentinel-1 GRD. Yükseklikten gelen kayma (terrain correction) düzeltilmez, faz (InSAR) ve SLC yoktur. Su haritasında pist, geniş asfalt ve radar gölgesi su sanılabilir.
+- Değişim haritası mevsim ve ekin farkını da değişim sayar; iki tarihi yılın aynı döneminden seçmek gerekir.
+- Hiperspektral araçlar için hazır mineral ya da bitki tayf kitaplığı yoktur; örnekler görüntüden alınır.
 - Rotada kavşaklardaki dönüş yasakları, canlı trafik, saat aralığı ve toplu taşıma hesaba katılmaz. Araç planı tek depoyla ve en fazla 400 siparişle çalışır.
 - Türkiye için hazır adres veritabanı yoktur; adres eşleme senin yer verinle, OpenStreetMap adresleriyle ya da çevrimiçi sunucuyla yapılır.
 - Modellerde döngü ve koşullu dal yoktur; bunlar Python betiğiyle yapılır.
