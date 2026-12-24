@@ -52,7 +52,7 @@ def contents(layers):
     return out
 
 
-def pack(path, name, maps, layouts=(), active=0, history=()):
+def pack(path, name, maps, layouts=(), active=0, history=(), extra=None):
     """maps: (ad, katmanlar, crs, görünüm) listesi. Yarım kalırsa hedefte dosya bırakmaz."""
     path = Path(path)
     contents([l for m in maps for l in m[1]])
@@ -84,7 +84,7 @@ def pack(path, name, maps, layouts=(), active=0, history=()):
                     twin.raster = twin.path
                 return twin
             first, *rest = [(n, [move(l) for l in layers], crs, view) for n, layers, crs, view in maps]
-            core.save_project(tmp / f"{name}.pafta", first[1], first[2], first[3], layouts, first[0], rest, active, history)
+            core.save_project(tmp / f"{name}.pafta", first[1], first[2], first[3], layouts, first[0], rest, active, history, extra)
             for f in sorted(tmp.iterdir()):
                 if f.is_file():
                     z.write(f, f.name)

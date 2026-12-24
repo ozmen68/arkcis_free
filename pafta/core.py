@@ -784,7 +784,7 @@ def location_mask(a, b, predicate="intersects"):
 
 
 # --- proje ----------------------------------------------------------------
-def save_project(path, layers, crs, extent, layouts=(), name="Harita 1", others=(), active=0, history=()):
+def save_project(path, layers, crs, extent, layouts=(), name="Harita 1", others=(), active=0, history=(), extra=None):
     """`others`: ilk harita dışındaki haritalar, (ad, katmanlar, crs, görünüm) olarak."""
     path = Path(path)
     groups = [layers, *(o[1] for o in others)]
@@ -825,7 +825,7 @@ def save_project(path, layers, crs, extent, layouts=(), name="Harita 1", others=
     body = {"pafta": 1, "name": name, "crs": crs.to_wkt() if crs else None, "extent": extent, "layers": parts[0],
             "layouts": list(layouts), "active": active, "history": list(history),
             "maps": [{"name": n, "crs": c.to_wkt() if c else None, "extent": e, "layers": part}
-                     for (n, _, c, e), part in zip(others, parts[1:])]}
+                     for (n, _, c, e), part in zip(others, parts[1:])], "extra": extra or {}}
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(body, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, path)
@@ -838,6 +838,15 @@ def project_history(path):
         return found if isinstance(found, list) else []
     except (ValueError, AttributeError, OSError):
         return []
+
+
+def project_extra(path):
+    """Projedeki kalite kuralları ve iş akışları."""
+    try:
+        found = json.loads(Path(path).read_text(encoding="utf-8")).get("extra", {})
+        return found if isinstance(found, dict) else {}
+    except (ValueError, AttributeError, OSError):
+        return {}
 
 
 def project_servers(path):

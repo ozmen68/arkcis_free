@@ -24,6 +24,7 @@ from . import raster, script, tools
 from .georefui import GeorefWindow
 from .layoutui import LayoutWindow
 from .modelui import ModelWindow
+from .shareui import FlowPanel, Sharing
 from .timeui import TimeBar
 from .toolui import BatchDialog, History, PluginDialog, PythonPanel, Toolbox, ToolForm
 from .routeui import RoutePanel
@@ -145,6 +146,10 @@ class MainWindow(QMainWindow):
         self.log.to_model.connect(self.model_from_history)
         self.python = PythonPanel(lambda: self.layers, self.add_layers, self.folder)
         self.python.busy.connect(self._script_busy)
+        self.share = Sharing(self)
+        self.flow = FlowPanel(self)
+        flow = QScrollArea(widgetResizable=True, frameShape=QScrollArea.NoFrame)
+        flow.setWidget(self.flow)
         self.route = RoutePanel(self)
         scroll = QScrollArea(widgetResizable=True, frameShape=QScrollArea.NoFrame)      # yazı tipi büyükse panel haritayı itmez, kayar
         scroll.setWidget(self.route)
@@ -158,6 +163,7 @@ class MainWindow(QMainWindow):
                                     ("Araç kutusu", self.toolbox, Qt.RightDockWidgetArea),
                                     ("İşlem geçmişi", self.log, Qt.RightDockWidgetArea),
                                     ("Rota", scroll, Qt.RightDockWidgetArea),
+                                    ("İş akışı", flow, Qt.RightDockWidgetArea),
                                     ("Python", self.python, Qt.BottomDockWidgetArea)):
             dock = QDockWidget(title, self)
             dock.setObjectName(title)
@@ -165,7 +171,7 @@ class MainWindow(QMainWindow):
             self.addDockWidget(area, dock)
             self.docks[title] = dock
         self.tabifyDockWidget(self.docks["Araç kutusu"], self.docks["İşlem geçmişi"])
-        for title in ("Öznitelik tablosu", "Nesne bilgisi", "Araç kutusu", "İşlem geçmişi", "Rota", "Python"):
+        for title in ("Öznitelik tablosu", "Nesne bilgisi", "Araç kutusu", "İşlem geçmişi", "Rota", "İş akışı", "Python"):
             self.docks[title].hide()
         self.resizeDocks([self.docks["Katmanlar"]], [260], Qt.Horizontal)
 
@@ -308,6 +314,22 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         act(m, "Harita koordinat sistemi…", self.choose_map_crs)
         full = act(m, "Tümünü göster", self.zoom_all, "Ctrl+0")
+        m = self.menuBar().addMenu("Paylaş")
+        s = self.share
+        act(m, "Proje paketi oluştur…", s.pack)
+        act(m, "Proje paketi aç…", s.unpack)
+        act(m, "Web haritası oluştur…", s.web)
+        act(m, "Ağda yayınla…", s.publish)
+        m.addSeparator()
+        act(m, "Dosyaları toplu dönüştür…", s.batch)
+        act(m, "Alanları eşleyerek dönüştür…", s.remap)
+        act(m, "Katmana veri ekle…", s.append)
+        m.addSeparator()
+        act(m, "Katman görünümünü kaydet…", s.save_look)
+        act(m, "Görünüm dosyası uygula…", s.load_look)
+        m.addSeparator()
+        act(m, "Veri kalitesi…", s.check, "Ctrl+Shift+K")
+        act(m, "İş akışı", self.show_flow, "Ctrl+Shift+W")
         m = self.menuBar().addMenu("Yardım")
         act(m, "Pafta hakkında", lambda: QMessageBox.about(self, "Pafta", (
             f"Pafta {__version__}\nBağımsız masaüstü CBS uygulaması.\n\n"
@@ -1257,6 +1279,8 @@ class MainWindow(QMainWindow):
                 ext = Path(path).suffix.lower()
                 if ext == ".pafta":
                     return self.open_project(path)
+                if ext == ".paftapaket":
+                    return self.share.unpack(path)
                 if ext in core.RASTER_EXT:
                     jobs.append((path, None, True))
                     continue
@@ -1531,6 +1555,7 @@ class MainWindow(QMainWindow):
         def done(layers):
             self.log.add({**entry, "seconds": time.monotonic() - start, "outputs": [l.name for l in layers]})
             self.add_layers(layers)
+            self.flow.tool_ran(key)
             if not layers:
                 self.message.setText(f"{tool.title} bitti")
 
@@ -1538,6 +1563,13 @@ class MainWindow(QMainWindow):
             self.log.add({**entry, "seconds": time.monotonic() - start, "error": text})
             self.error(text)
         return self.run(f"{tool.title} çalışıyor…", lambda: tools.execute(key, v, path, None, rasters), done, fail)
+
+    def show_flow(self):
+        dock = self.docks["İş akışı"]
+        if not dock.isVisible():
+            dock.show()
+            self.resizeDocks([dock], [320], Qt.Horizontal)
+        dock.raise_()
 
     def show_route(self):
         dock = self.docks["Rota"]
@@ -1872,6 +1904,7 @@ class MainWindow(QMainWindow):
             self.project_path, self.modified, self.layouts = None, False, []
             self.history.drop()
             self.log.load([])
+            self.share.restore({})
             self._tabs()
             self.sync()
 
@@ -1892,6 +1925,7 @@ class MainWindow(QMainWindow):
             self.maps, self.map_index = [MapDoc(*m) for m in maps], active
             self.history.drop()
             self.log.load(core.project_history(path))
+            self.share.restore(core.project_extra(path))
             for layer in self.all_layers():
                 layer.history = self.history
             self.project_path, self.modified = str(path), False
@@ -1913,7 +1947,7 @@ class MainWindow(QMainWindow):
             self.maps[self.map_index].view = list(map(float, self.canvas.extent()))
             first, *rest = self.maps
             core.save_project(path, first.layers, first.crs, first.view, self.layouts, first.name,
-                              [(m.name, m.layers, m.crs, m.view) for m in rest], self.map_index, self.log.entries)
+                              [(m.name, m.layers, m.crs, m.view) for m in rest], self.map_index, self.log.entries, self.share.state())
         except (core.PaftaError, OSError) as exc:
             self.error(f"Proje kaydedilemedi.\n{exc}")
             return False
@@ -1928,6 +1962,7 @@ class MainWindow(QMainWindow):
             e.ignore()
         elif self.ok_to_discard():
             self.canvas.stop()
+            self.share.stop()
             e.accept()
         else:
             e.ignore()
