@@ -22,7 +22,7 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 7. Görüntü (Image Analyst, Reality) | Bant işlemleri, sınıflandırma, coğrafi referanslama, ortofoto, derin öğrenme | Hazır (0.7) |
 | 8. Ağ ve konum (Network Analyst, StreetMap, Business Analyst, Territory Design) | Rota, hizmet alanı, tesis yerleştirme, adres eşleme, bölge tasarımı, OpenStreetMap dosyaları | Hazır (0.8) |
 | 9. 3B (3D Analyst) | 3B sahne, TIN, LiDAR, görünürlük, hacim | Hazır (0.9) |
-| 10. İstatistik (Geostatistical Analyst) | Kriging, mekânsal istatistik, kümeleme, zaman ve grafikler | |
+| 10. İstatistik (Geostatistical Analyst) | Kriging, mekânsal istatistik, kümeleme, zaman ve grafikler | Sırada |
 | 11. Paylaşım ve iş akışı (Publisher, Data Interoperability, Data Reviewer, Workflow Manager) | Harita paketi, web yayını, veri dönüştürme, kalite denetimi, iş akışı | |
 | 12. Sektör araçları (Indoors, Aviation, Maritime, Bathymetry, Linear Referencing, Topographic Mapping) | Bina içi, havacılık, denizcilik, batimetri, doğrusal referans, topoğrafik üretim | |
 

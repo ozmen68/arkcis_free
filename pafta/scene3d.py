@@ -1,7 +1,11 @@
 """3B sahne: arazi, üzerine serilen harita, yükseltilen binalar, 3B yüzler ve nokta bulutu.
 
 `prepare` ağır hesabı arka planda yapar ve yalnızca dizi üretir; `Scene` bunları ekran kartına verir."""
+import functools
+import subprocess
+import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -332,15 +336,37 @@ def _cells(rows):
     return out
 
 
+def trial():
+    """Küçük bir sahne çizer. Uygun sürücü yoksa bu süreç çökebilir; bu yüzden ayrı süreçte çağrılır."""
+    model = Model(CRS.from_epsg(5254), (0.5, 0.5, 0.0), (0, 0, 1, 1), np.zeros((2, 2)), np.full((2, 2, 3), 200, "uint8"))
+    s = Scene(check=False)
+    s.load(model)
+    s.reset()
+    return len(np.unique(s.image(32, 32).reshape(-1, 3), axis=0)) > 1
+
+
+@functools.cache
+def usable():
+    """OpenGL yoksa VTK hata vermeden bütün programı kapatır (Windows). Önce ayrı bir süreçte denenir."""
+    if sys.platform != "win32":
+        return True
+    start = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "pafta"]
+    try:
+        return subprocess.run([*start, "--3b-dene"], cwd=Path(__file__).resolve().parents[1], timeout=60, capture_output=True,
+                              creationflags=subprocess.CREATE_NO_WINDOW).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 class Scene:
     """Ekran dışında çizer; `image` sonucu verir. Kamera bir odak noktasının çevresinde döner."""
 
-    def __init__(self):
+    def __init__(self, check=True):
+        if check and not usable():
+            raise PaftaError("3B sahne açılamıyor: ekran kartının OpenGL 3.2 desteği yok ya da sürücüsü eski. Sürücüyü güncelle. "
+                             "Uzak masaüstü ve sanal makinelerde de bu destek olmayabilir. Diğer 3B araçları yine çalışır.")
         self.window, self.renderer = vtkRenderWindow(), vtkRenderer()
         self.window.SetOffScreenRendering(1)
-        if not self.window.SupportsOpenGL():
-            raise PaftaError("3B sahne için ekran kartının OpenGL 3.2 desteği gerekiyor. Ekran kartı sürücüsünü güncelle. "
-                             "Diğer 3B araçları ekran kartı olmadan da çalışır.")
         self.window.SetMultiSamples(4)
         self.window.AddRenderer(self.renderer)
         self.renderer.SetBackground(0.93, 0.95, 0.97)

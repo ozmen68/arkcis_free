@@ -138,3 +138,10 @@ def test_clear_errors(hill):
     with pytest.raises(PaftaError, match="koordinat"):
         scene3d.prepare([], None, EXT, None)
     assert shapely.get_num_geometries(box(0, 0, 1, 1)) == 1
+
+
+def test_no_opengl_gives_a_message_instead_of_a_crash(monkeypatch):
+    assert scene3d.trial()
+    monkeypatch.setattr(scene3d, "usable", lambda: False)
+    with pytest.raises(PaftaError, match="OpenGL"):
+        scene3d.Scene()

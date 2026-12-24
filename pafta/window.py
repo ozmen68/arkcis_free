@@ -2047,6 +2047,10 @@ def main():
         approved = approved_plugins(QSettings("Pafta", "Pafta").value("eklentiler"))
         good = [folder / n for n, mark in approved.items() if (folder / n).is_file() and script.fingerprint(folder / n) == mark]
         return script.run_file(rest[0], rest[1:], good)
+    if "--3b-dene" in sys.argv:
+        from . import scene3d
+        QCoreApplication([])
+        return 0 if scene3d.trial() else 1
     if "--self-test-online" in sys.argv:
         self_test_online()
         return 0
