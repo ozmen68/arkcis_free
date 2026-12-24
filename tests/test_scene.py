@@ -12,6 +12,7 @@ from test_cloud import town, write  # noqa: F401
 from test_raster import X, Y, dem, grid, vec
 
 EXT = (X, Y, X + 400, Y + 400)
+needs_card = pytest.mark.skipif(not scene3d.usable(), reason="bu makinede OpenGL yok; Linux işinde denenir")
 qt = QApplication.instance() or QApplication([])
 
 
@@ -23,6 +24,8 @@ def hill(tmp_path):
 
 @pytest.fixture
 def scene():
+    if not scene3d.usable():
+        pytest.skip("bu makinede OpenGL yok; Linux işinde denenir")
     s = scene3d.Scene()
     yield s
     s.close()
@@ -141,7 +144,11 @@ def test_clear_errors(hill):
 
 
 def test_no_opengl_gives_a_message_instead_of_a_crash(monkeypatch):
-    assert scene3d.trial()
     monkeypatch.setattr(scene3d, "usable", lambda: False)
     with pytest.raises(PaftaError, match="OpenGL"):
         scene3d.Scene()
+
+
+@needs_card
+def test_trial_scene():
+    assert scene3d.trial()

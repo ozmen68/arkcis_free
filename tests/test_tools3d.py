@@ -11,7 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 
-from pafta import cloud, core, edit, multipatch, sceneui, script, surface, tools, toolui, window
+from pafta import cloud, core, edit, multipatch, scene3d, sceneui, script, surface, tools, toolui, window
 from pafta.core import PaftaError
 from test_cloud import town, write  # noqa: F401
 from test_raster import X, Y, dem, grid, vec
@@ -116,6 +116,7 @@ def test_multipatch(tmp_path):
         edit.check_saveable(layer)
 
 
+@pytest.mark.skipif(not scene3d.usable(), reason="bu makinede OpenGL yok; Linux işinde denenir")
 def test_scene_window(win, hill, tmp_path):
     b = vec(box(X + 180, Y + 180, X + 220, Y + 220), kat=[12])
     b.name = "bina"

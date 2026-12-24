@@ -34,6 +34,7 @@ Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pr
 - ArcGIS topolojisine ya da ağına bağlı, eğri ya da M değerli katmanlarda geometri değişikliği kaynağa yazılmaz.
 - Eş yükselti, hidroloji, rasterden alana, yüzey ve uzaklık araçları en çok 40 milyon hücreyle, maliyet uzaklığı 10 milyon hücreyle çalışır; daha büyük rasteri önce kesmek gerekir. Diğer raster araçlarının sınırı yoktur.
 - 3B (multipatch) katmanlar açılır ve 3B sahnede görünür; ama yüzeyleri değiştirilip kaynağa geri yazılamaz, dokuları (kaplama resimleri) okunmaz.
+- 3B sahne 0.9'da Windows'ta yazılımsal sürücüyle denendi, gerçek ekran kartıyla denenmedi. Sonraki derlemelerde sahne testleri Linux'ta çalışır.
 - 3B sahne haritanın o anki görünümünü gösterir ve OpenGL 3.2 destekli ekran kartı ister. Sahnede çizim ve düzenleme, bina gölgesi, animasyon ve zemin altı görünümü yoktur. Nokta bulutundan en çok 2 milyon nokta gösterilir; araçlar dosyanın tamamını kullanır.
 - Güneşlenme en çok 4 milyon hücreyle, TIN en çok 2 milyon noktayla çalışır.
 - Drone fotoğraflarından ortofoto ve 3B model üretimi (fotogrametri) yoktur; ArcGIS Reality karşılığı 12. aşamada ele alınacak. RPC katsayılı uydu görüntüsü ve denetim noktalı görüntü desteklenir.
