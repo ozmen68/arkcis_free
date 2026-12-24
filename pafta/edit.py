@@ -552,6 +552,10 @@ def check_saveable(layer):
     if layer.stamp is None or source_stamp(path) != layer.stamp:
         raise PaftaError(f"{path.name} açıldıktan sonra başka bir program tarafından değiştirilmiş." + advice)
     info = pyogrio.read_info(path, layer=layer.sublayer) if layer.sublayer else pyogrio.read_info(path)
+    if ext == ".shp":
+        with open(path, "rb") as fh:
+            if fh.read(36)[32:] == b"\x1f\0\0\0":
+                raise PaftaError("Katman 3B yüzeylerden (multipatch) oluşuyor; Shapefile kaynağına geri yazılamıyor." + advice)
     if ext in (".gdb", ".gpkg"):
         from . import rowsave
         rowsave.plan(layer, info)

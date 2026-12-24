@@ -116,7 +116,7 @@ class MapCanvas(QWidget):
         pts, self._line = self._line[:-1], []
         self._snap = None
         self.update()
-        if self.mode in ("draw", "split") and pts:
+        if self.mode in ("draw", "split", "profile") and pts:
             self.drawn.emit(self.mode, pts)
         elif self.mode in ("measure", "area") and pts:
             self._line = [*pts, pts[-1]]
@@ -281,7 +281,7 @@ class MapCanvas(QWidget):
         elif e.button() == Qt.LeftButton and self.mode in ("measure", "area"):
             self._line = [*self._line[:-1], self.to_map(pos), self.to_map(pos)]
             self.measured.emit(self.measure_text())
-        elif e.button() == Qt.LeftButton and self.mode in ("draw", "split"):
+        elif e.button() == Qt.LeftButton and self.mode in ("draw", "split", "profile"):
             xy = self.snapped(pos)
             self._line = [*self._line[:-1], xy, xy]
             if self.mode == "draw" and self.draw_kind == "Point":
@@ -313,7 +313,7 @@ class MapCanvas(QWidget):
             self._line[-1] = self.to_map(pos)
             self.measured.emit(self.measure_text())
             self.update()
-        elif self.mode in ("draw", "split"):
+        elif self.mode in ("draw", "split", "profile"):
             xy = self.snapped(pos)
             if self._line:
                 self._line[-1] = xy

@@ -54,6 +54,15 @@ def test_ground_follows_the_dem_and_shows_the_map(hill, scene):
     assert scene.pick(150, 150, 300)[2] == pytest.approx(160, abs=6)
 
 
+def test_nothing_is_drawn_outside_the_dem(hill, scene):
+    m = scene3d.prepare([], core.parse_crs("5254"), (X - 400, Y, X + 400, Y + 400), hill, detail=80, image=64)
+    scene.load(m)
+    scene.reset()
+    scene.tilt = 89.5
+    scene.image(300, 300)
+    assert scene.pick(100, 150, 300) is None and scene.pick(200, 150, 300)[0] > X
+
+
 def test_buildings_stand_on_the_ground(hill, scene):
     b = vec(Polygon([(X + 40, Y + 40), (X + 100, Y + 40), (X + 100, Y + 100), (X + 40, Y + 100)], [[(X + 60, Y + 60), (X + 80, Y + 60), (X + 80, Y + 80), (X + 60, Y + 80)]]),
             box(X + 300, Y + 300, X + 340, Y + 340), box(X + 5000, Y, X + 5001, Y + 1), kat=[10, 2, 4])

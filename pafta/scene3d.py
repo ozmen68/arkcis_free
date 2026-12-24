@@ -54,6 +54,7 @@ class Model:
     meshes: list = field(default_factory=list)
     errors: list = field(default_factory=list)
     credit: str = ""
+    known: np.ndarray = None        # yükseklik verisi olan köşeler; None: hepsi
 
     def height(self, x, y):
         """Sahne sistemindeki noktalarda zemin yüksekliği."""
@@ -121,47 +122,38 @@ def _rgb(layer, n):
     return np.array([table[str(k)] for k in names], "uint8")
 
 
-def _walls(ring, low, high, start):
-    """Halkanın düşey yüzleri: köşeler ve üçgenler."""
-    a, b = ring[:-1], ring[1:]
-    n = len(a)
-    p = np.concatenate([np.c_[a, np.full(n, low)], np.c_[b, np.full(n, low)], np.c_[b, np.full(n, high)], np.c_[a, np.full(n, high)]])
-    k = np.arange(n)
-    return p, np.concatenate([np.c_[k, k + n, k + 2 * n], np.c_[k, k + 2 * n, k + 3 * n]]) + start
-
-
 def extrude(model, layer, geo, colors, value, floors):
     """Alanları zeminden yükseltir. Çatı, binanın oturduğu zeminin ortancasına göre düzdür."""
-    points, faces, paint, start = [], [], [], 0
-    for g, colour, v in zip(geo, colors, value):
-        if g is None or g.is_empty or not np.isfinite(v) or v <= 0:
-            continue
-        tall = v * (3.0 if floors else 1.0)
-        for part in shapely.get_parts(shapely.force_2d(g)):
-            if part.geom_type != "Polygon" or part.area <= 0:
-                continue
-            part = shapely.orient_polygons(shapely.make_valid(part)) if not part.is_valid else part
-            for poly in shapely.get_parts(part):
-                if poly.geom_type != "Polygon":
-                    continue
-                rings = [shapely.get_coordinates(r) for r in (poly.exterior, *poly.interiors)]
-                z = model.height(*rings[0].T)
-                low, high = float(z.min()) - 0.5, float(np.median(z)) + tall
-                caps = shapely.get_parts(shapely.constrained_delaunay_triangles(poly))
-                c = shapely.get_coordinates(caps).reshape(-1, 4, 2)[:, :3].reshape(-1, 2)
-                new = [(np.c_[c, np.full(len(c), high)], np.arange(len(c)).reshape(-1, 3) + start)]
-                start += len(c)
-                for r in rings:
-                    p, f = _walls(r, low, high, start)
-                    new.append((p, f))
-                    start += len(p)
-                for i, (p, f) in enumerate(new):
-                    points.append(p)
-                    faces.append(f)
-                    paint.append(np.tile((colour * (1.0 if i == 0 else 0.86)).astype("uint8"), (len(p), 1)))
-        if start > MAX_FACES:
-            raise PaftaError(f"{layer.name}: 3B için çok fazla ayrıntı var. Haritada daha küçük bir yere yakınlaş.")
-    return Mesh(layer.name, np.vstack(points), np.vstack(faces), colors=np.vstack(paint), opacity=layer.opacity) if points else None
+    tall = value * (3.0 if floors else 1.0)
+    ok = np.isfinite(tall) & (tall > 0) & ~shapely.is_missing(geo)
+    geo, tall, colors = shapely.force_2d(geo[ok]), tall[ok], colors[ok]
+    bad = ~shapely.is_valid(geo)
+    geo[bad] = shapely.make_valid(geo[bad])
+    for _ in range(2):      # çok parçalı alanlar ve düzeltmeden çıkan karışık topluluklar
+        geo, k = shapely.get_parts(geo, return_index=True)
+        tall, colors = tall[k], colors[k]
+    ok = (shapely.get_type_id(geo) == 3) & (shapely.area(geo) > 0)
+    geo, tall, colors = geo[ok], tall[ok], colors[ok]
+    if not len(geo):
+        return None
+    rings, who = shapely.get_rings(geo, return_index=True)
+    c, r = shapely.get_coordinates(rings, return_index=True)
+    if 7 * len(c) > 3 * MAX_FACES:
+        raise PaftaError(f"{layer.name}: 3B için çok fazla ayrıntı var. Haritada daha küçük bir yere yakınlaş.")
+    own = who[r]
+    z = pd.Series(model.height(*c.T)).groupby(own)
+    low, high = z.min().to_numpy() - 0.5, z.median().to_numpy() + tall
+    # duvarlar: aynı halkadaki ardışık köşeler
+    i = np.flatnonzero(r[1:] == r[:-1])
+    p, q, o = c[i], c[i + 1], own[i]
+    n, k = len(i), np.arange(len(i))
+    walls = np.concatenate([np.c_[p, low[o]], np.c_[q, low[o]], np.c_[q, high[o]], np.c_[p, high[o]]])
+    sides = np.concatenate([np.c_[k, k + n, k + 2 * n], np.c_[k, k + 2 * n, k + 3 * n]])
+    tri, t = shapely.get_parts(shapely.constrained_delaunay_triangles(geo), return_index=True)
+    top = shapely.get_coordinates(tri).reshape(-1, 4, 2)[:, :3].reshape(-1, 2)
+    t = np.repeat(t, 3)
+    return Mesh(layer.name, np.vstack([walls, np.c_[top, high[t]]]), np.vstack([sides, np.arange(len(top)).reshape(-1, 3) + 4 * n]),
+                colors=np.vstack([np.tile(colors[o] * 0.86, (4, 1)), colors[t]]).astype("uint8"), opacity=layer.opacity)
 
 
 def _triangles(poly):
@@ -257,8 +249,9 @@ def prepare(layers, crs, extent, dem=None, modes=None, detail=512, image=2048):
         raise PaftaError("Görünüm 3B sahne için çok geniş (1.500 km'den büyük). Haritada yakınlaş.")
     w, h = (max(2, int(detail * min(1, wide / tall))), max(2, int(detail * min(1, tall / wide))))
     ground = np.zeros((h, w)) if dem is None else _terrain(dem, work, extent, (h, w))
-    ground = np.where(np.isnan(ground), np.nanmin(ground), ground)
-    model = Model(work, ((x0 + x1) / 2, (y0 + y1) / 2, float(ground.min())), (x0, y0, x1, y1), ground, None)
+    known = np.isfinite(ground)
+    ground = np.where(known, ground, np.nanmin(ground))
+    model = Model(work, ((x0 + x1) / 2, (y0 + y1) / 2, float(ground.min())), (x0, y0, x1, y1), ground, None, known=None if known.all() else known)
     flat, raised = [], []
     for layer in [l for l in layers if l.visible and l.kind != "table"]:
         mode, value = (modes or {}).get(id(layer)) or default_mode(layer)
@@ -321,7 +314,10 @@ def _ground_mesh(model):
     a, b, c, d = k[:-1, :-1].ravel(), k[1:, :-1].ravel(), k[1:, 1:].ravel(), k[:-1, 1:].ravel()
     gy, gx = np.gradient(model.ground, (y1 - y0) / (h - 1), (x1 - x0) / (w - 1))
     n = np.column_stack([-gx.ravel(), gy.ravel(), np.ones(h * w)])
-    return Mesh("Arazi", p, np.concatenate([np.c_[a, b, c], np.c_[a, c, d]]), uv=np.column_stack([u.ravel(), v.ravel()]),
+    faces = np.concatenate([np.c_[a, b, c], np.c_[a, c, d]])
+    if model.known is not None:     # yükseklik verisinin dışı boş kalır
+        faces = faces[model.known.ravel()[faces].all(1)]
+    return Mesh("Arazi", p, faces, uv=np.column_stack([u.ravel(), v.ravel()]),
                 normals=n / np.linalg.norm(n, axis=1, keepdims=True))
 
 
@@ -342,6 +338,9 @@ class Scene:
     def __init__(self):
         self.window, self.renderer = vtkRenderWindow(), vtkRenderer()
         self.window.SetOffScreenRendering(1)
+        if not self.window.SupportsOpenGL():
+            raise PaftaError("3B sahne için ekran kartının OpenGL 3.2 desteği gerekiyor. Ekran kartı sürücüsünü güncelle. "
+                             "Diğer 3B araçları ekran kartı olmadan da çalışır.")
         self.window.SetMultiSamples(4)
         self.window.AddRenderer(self.renderer)
         self.renderer.SetBackground(0.93, 0.95, 0.97)

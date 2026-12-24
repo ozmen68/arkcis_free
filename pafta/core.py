@@ -22,7 +22,8 @@ from . import osm, symbology
 PALETTE = ["#2a78b5", "#e07b39", "#3f9b62", "#b5485d", "#7a62b3", "#b59a2a",
            "#2f9c9c", "#8c5a3c", "#d060a0", "#5b6b7a", "#7fae2e", "#4650a8"]
 RASTER_EXT = {".tif", ".tiff", ".img", ".jp2", ".vrt", ".asc", ".dem", ".hgt", ".png", ".jpg", ".jpeg"}
-VECTOR_EXT = {".shp", ".gpkg", ".geojson", ".json", ".kml", ".dxf", ".gml", ".fgb", ".csv", ".gdb", ".osm", ".pbf"}
+CLOUD_EXT = {".las", ".laz"}
+VECTOR_EXT = {".shp", ".gpkg", ".geojson", ".json", ".kml", ".dxf", ".gml", ".fgb", ".csv", ".gdb", ".osm", ".pbf", ".las", ".laz"}
 EXPORT_DRIVERS = {".gpkg": "GPKG", ".shp": "ESRI Shapefile", ".geojson": "GeoJSON", ".json": "GeoJSON",
                   ".gdb": "OpenFileGDB", ".csv": "CSV"}
 MAX_CATEGORIES = 30
@@ -320,6 +321,11 @@ class Layer:
         return self.gdf[self.selected] if self.selected.any() else self.gdf
 
 
+def fmt(v, digits=2):
+    """Türkçe yazım: 1.234,50"""
+    return f"{v:,.{digits}f}".replace(",", "\0").replace(".", ",").replace("\0", ".")
+
+
 def _number(v):
     text = f"{v:,.2f}".rstrip("0").rstrip(".") if abs(v) < 1e12 else f"{v:g}"
     return text.replace(",", "\0").replace(".", ",").replace("\0", ".")
@@ -334,6 +340,8 @@ def to_float(text):
 
 # --- açma ve kaydetme ----------------------------------------------------
 def list_sublayers(path):
+    if Path(path).suffix.lower() in CLOUD_EXT:
+        return [(Path(path).stem, "Point")]
     try:
         found = [(str(n), t) for n, t in pyogrio.list_layers(path)]
         if Path(path).suffix.lower() in osm.EXT:
@@ -372,6 +380,9 @@ def open_vector(path, sublayer=None) -> Layer:
             layer = Layer(f"{Path(path).name.split('.')[0]} - {sublayer or osm.ROADS}", osm.READ[sublayer or osm.ROADS](path),
                           geom_type="Point" if sublayer == osm.ADDRESSES else "LineString")
             layer.attribution = "© OpenStreetMap katkıcıları"
+        elif Path(path).suffix.lower() in CLOUD_EXT:
+            from . import cloud
+            layer, sublayer = cloud.open_cloud(path), None
         else:
             layer = layer_from_source(path, name, **opts)
     except Exception as exc:
@@ -394,7 +405,11 @@ def _rules(layer):
 
 def layer_from_source(source, name, **opts) -> Layer:
     by_id = Path(str(source)).suffix.lower() in (".gdb", ".gpkg")
-    data = pyogrio.read_dataframe(source, fid_as_index=by_id, **opts)
+    try:
+        data = pyogrio.read_dataframe(source, fid_as_index=by_id, **opts)
+    except shapely.errors.GEOSException:
+        from . import multipatch
+        data = multipatch.read(source, fid_as_index=by_id, **opts)
     fids = data.index.to_numpy(dtype="int64") if by_id else None
     data = data.reset_index(drop=True)
     info = pyogrio.read_info(source, **{k: v for k, v in opts.items() if k != "max_features"})

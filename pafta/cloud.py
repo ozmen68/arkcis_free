@@ -15,9 +15,9 @@ from scipy import ndimage
 from scipy.interpolate import LinearNDInterpolator
 
 from . import raster
+from .core import CLOUD_EXT as EXT
 from .core import Layer, PaftaError, parse_crs
 
-EXT = {".las", ".laz"}
 CHUNK = 2_000_000
 SHOWN = 100_000
 CLASSES = {0: "Sınıflanmamış", 1: "Atanmamış", 2: "Zemin", 3: "Alçak bitki", 4: "Orta bitki", 5: "Yüksek bitki", 6: "Bina", 7: "Gürültü (alçak)",
@@ -124,11 +124,27 @@ def fill_gaps(z, reach=None):
     if known.all() or not known.any():
         return z
     want = ~known
-    far, near = ndimage.distance_transform_edt(want, return_indices=True)
     if reach is not None:
-        want &= far <= reach
+        want &= ndimage.distance_transform_edt(want) <= reach
     if not want.any():
         return z
+    # Karşılıklı iki komşusu dolu olan tek tük boşluklar: eğimli düzlemde de doğru sonucu verir ve üçgenlemeyi küçültür
+    z = z.copy()
+    for _ in range(2):
+        big = np.pad(z, 1, constant_values=np.nan)
+        pairs = [(big[1 + a:big.shape[0] - 1 + a, 1 + b:big.shape[1] - 1 + b] + big[1 - a:big.shape[0] - 1 - a, 1 - b:big.shape[1] - 1 - b]) / 2
+                 for a, b in ((0, 1), (1, 0), (1, 1), (1, -1))]
+        have = [np.isfinite(q) for q in pairs]
+        count = sum(h.astype("uint8") for h in have)
+        fix = want & (count > 0)
+        if not fix.any():
+            break
+        z[fix] = sum(np.where(h, q, 0) for h, q in zip(have, pairs))[fix] / count[fix]
+        want &= ~fix
+    if not want.any():
+        return z
+    known = np.isfinite(z)
+    near = ndimage.distance_transform_edt(~known, return_distances=False, return_indices=True)
     out = z.copy()
     out[want] = z[tuple(near[:, want])]
     rim = known & ndimage.binary_dilation(~known, np.ones((3, 3)))
@@ -241,11 +257,23 @@ def _disk(z, r, fn):
     size = 2 * a + 1
     line = ndimage.minimum_filter1d if fn is np.minimum else ndimage.maximum_filter1d
     out = line(line(z, size, axis=0), size, axis=1)
-    whole = ndimage.grey_erosion if fn is np.minimum else ndimage.grey_dilation
-    for eye in (np.eye(3, dtype=bool), np.eye(3, dtype=bool)[::-1]):
-        for _ in range(max(0, int(round((r - a) / 2)))):
-            out = whole(out, footprint=eye)
-    return out
+    k = max(0, int(round((r - a) / 2)))
+    return _diagonal(_diagonal(out, k, fn), k, fn, True) if k else out
+
+
+def _diagonal(z, k, fn, other=False):
+    """Çapraz doğrultuda -k..k penceresinin en küçüğü ya da en büyüğü. Pencere her adımda ikiye katlanır."""
+    h, w = z.shape
+    z = z[:, ::-1] if other else z
+    out = np.pad(z, k, constant_values=np.inf if fn is np.minimum else -np.inf)
+    have, size = 1, 2 * k + 1
+    while have < size:
+        step = min(have, size - have)
+        new = out.copy()
+        fn(out[:-step, :-step], out[step:, step:], out=new[:-step, :-step])
+        out, have = new, have + step
+    out = out[:h, :w]
+    return out[:, ::-1] if other else out
 
 
 def _bilinear(z, t, x, y):

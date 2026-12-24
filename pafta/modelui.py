@@ -13,7 +13,7 @@ from .core import PaftaError
 from .widgets import FormDialog
 
 W, H, PORT = 190, 52, 6
-INPUT_KINDS = [("Vektör katman", "vector"), ("Nokta katmanı", "points"), ("Çizgi katmanı", "roads"), ("Alan katmanı", "polygons"), ("Tablo", "table"),
+INPUT_KINDS = [("Vektör katman", "vector"), ("Nokta katmanı", "points"), ("Çizgi katmanı", "roads"), ("Alan katmanı", "polygons"), ("Tablo", "table"), ("Nokta bulutu", "cloud"),
                ("Raster", "raster"), ("Sayı", "number"), ("Metin", "text")]
 
 

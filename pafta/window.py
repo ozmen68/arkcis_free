@@ -5,6 +5,7 @@ import sys
 import time
 from pathlib import Path
 
+import geopandas as gpd
 import numpy as np
 import pyogrio
 import shapely
@@ -272,13 +273,21 @@ class MainWindow(QMainWindow):
 
         m = self.menuBar().addMenu("Raster")
         groups = {}
-        for family in ("Raster", "Görüntü", "Ağ ve konum"):
+        for family in ("Raster", "Görüntü", "Ağ ve konum", "3B"):
             if family != "Raster":
                 m = self.menuBar().addMenu(family)
             if family == "Görüntü":
                 act(m, "Coğrafi referansla…", self.georeference)
             if family == "Ağ ve konum":
                 act(m, "Haritada rota çiz", lambda: self.modes["route"].trigger(), "Ctrl+R")
+            if family == "3B":
+                act(m, "3B sahne", self.open_scene, "Ctrl+3")
+                a = m.addAction("Haritada kesit çiz")
+                a.setCheckable(True)
+                a.triggered.connect(lambda _: (self.canvas.set_mode("profile"), self.message.setText(
+                    "Kesit hattını tıklayarak çiz, çift tıklayarak bitir. Esc vazgeçer")))
+                self.modes_extra = {"profile": a}
+                act(m, "Çizgi katmanının kesiti", self.profile_of_layer)
             for t in [t for t in tools.ALL.values() if t.group.startswith(family + ": ")]:
                 if t.group not in groups:
                     groups[t.group] = m.addMenu(t.group.removeprefix(family + ": "))
@@ -316,6 +325,9 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _, x=mode, t=tip: (self.canvas.set_mode(x), self.message.setText(t)))
             group.addAction(a)
             bar.addAction(a)
+            self.modes[mode] = a
+        for mode, a in self.modes_extra.items():
+            group.addAction(a)
             self.modes[mode] = a
         self.modes["route"].triggered.connect(lambda _: self.show_route())
         self.modes["pan"].setChecked(True)
@@ -392,7 +404,40 @@ class MainWindow(QMainWindow):
         self.message.setText(tip)
         return None
 
+    # --- 3B
+    def _tool_window(self, make):
+        ok, win = self._try(make)
+        if ok:
+            self.model_windows = [w for w in self.model_windows if w.isVisible()] + [win]
+            win.show()
+        return win if ok else None
+
+    def open_scene(self):
+        """Haritanın görünümünü 3B pencerede açar; açık pencere varsa onu öne getirir."""
+        from .sceneui import SceneWindow
+        old = next((w for w in self.model_windows if isinstance(w, SceneWindow) and w.isVisible()), None)
+        win = old or (self._tool_window(lambda: SceneWindow(self)) if self.crs is not None else self.error(
+            "3B sahne için haritanın koordinat sistemi tanımlı olmalı."))
+        if win:
+            win.raise_()
+            win.rebuild()
+        return win
+
+    def open_profile(self, lines):
+        from .sceneui import ProfileWindow
+        return self._tool_window(lambda: ProfileWindow(self, lines))
+
+    def profile_of_layer(self):
+        layer = self.current()
+        if layer is None or layer.kind != "vector" or layer.geometry_name() != "Çizgi":
+            return self.error("Önce soldaki listeden bir çizgi katmanı seç. Seçili nesneler varsa yalnızca onların kesiti alınır.")
+        return self.open_profile(layer)
+
     def finish_drawing(self, mode, points):
+        if mode == "profile":
+            if len(points) > 1:
+                self.open_profile(core.Layer("Kesit hattı", gpd.GeoDataFrame({"ad": ["Hat"]}, geometry=[shapely.LineString(points)], crs=self.crs)))
+            return
         layer = self.need()
         if layer is None:
             return
@@ -1886,7 +1931,6 @@ def self_test():
     """Paketlenmiş uygulamanın veri, koordinat ve çizim bileşenlerini dener."""
     import tempfile
 
-    import geopandas as gpd
     import rasterio
 
     app = QApplication(sys.argv)  # noqa: F841
@@ -1951,6 +1995,29 @@ def self_test():
         (tmp / "k.osm").write_text('<osm version="0.6"><node id="1" lat="39.9" lon="32.8" version="1"/><node id="2" lat="39.9" lon="32.81" version="1"/>'
                                    '<way id="3" version="1"><nd ref="1"/><nd ref="2"/><tag k="highway" v="primary"/></way></osm>')
         assert core.open_vector(tmp / "k.osm", osm.ROADS).gdf["hız"][0] == 70
+        import laspy
+        head = laspy.LasHeader(point_format=3, version="1.2")
+        head.scales, head.offsets = [0.01] * 3, [5e5, 44e5, 0]
+        las = laspy.LasData(head)
+        las.x, las.y = np.meshgrid(5e5 + np.arange(40.0), 44e5 + np.arange(40.0))[0].ravel(), np.repeat(44e5 + np.arange(40.0), 40)
+        las.z, las.classification = 100 + (np.arange(1600) % 40) * 0.1, np.full(1600, 2, "uint8")
+        las.write(str(tmp / "n.laz"))
+        points = core.open_vector(tmp / "n.laz")
+        ground = tools.execute("3d_cloud_dtm", {"cloud": points, "cell": 2}, str(tmp / "n.tif"))[0]
+        from . import scene3d
+        block = core.Layer("b", gpd.GeoDataFrame({"kat": [5]}, geometry=[shapely.box(5e5 + 10, 44e5 + 10, 5e5 + 30, 44e5 + 30)], crs=5254))
+        solid = scene3d.prepare([block], core.parse_crs(5254), (5e5, 44e5, 5e5 + 40, 44e5 + 40), None, detail=20, image=64)
+        assert ground.raster and len(solid.meshes) == 1
+        try:
+            scene = scene3d.Scene()
+        except core.PaftaError as exc:      # ekran kartı olmayan bilgisayar
+            print(exc)
+        else:
+            scene.load(solid)
+            scene.reset()
+            assert len(np.unique(scene.image(120, 90).reshape(-1, 3), axis=0)) > 5
+            scene.export(tmp / "s.gltf")
+            scene.close()
         import psycopg
         assert psycopg.pq.__impl__ == "binary"
         win.canvas.stop()

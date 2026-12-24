@@ -1,7 +1,7 @@
 """Araç kutusu: bütün araçların tek listesi. Menüler, modeller, toplu işlem ve Python aynı yoldan çalışır.
 
 Alan türleri
-  raster, vector, points, roads, polygons, table : katman; dördüncü değer doluysa katman boş bırakılabilir
+  raster, vector, points, roads, polygons, table, cloud : katman; dördüncü değer doluysa katman boş bırakılabilir
   rasters : en az iki rasterden oluşan sıralı liste
   field, number_field (":b" eki bağlı olduğu katmanı değiştirir) : alan adı; dördüncü değer doluysa boş olabilir
   number, cell, check, choice, text, lines, formula, file : değer"""
@@ -11,12 +11,12 @@ from pathlib import Path
 
 import numpy as np
 
-from . import core, edit, imagetools, nettools, rastertools
+from . import core, edit, imagetools, nettools, rastertools, tools3d
 from .core import Layer, PaftaError
 
-LAYERS = ("raster", "vector", "points", "roads", "polygons", "table")
+LAYERS = ("raster", "vector", "points", "roads", "polygons", "table", "cloud")
 SHAPES = {"points": "Nokta", "roads": "Çizgi", "polygons": "Alan"}
-WHAT = {"raster": "raster", "vector": "vektör", "points": "nokta", "roads": "çizgi", "polygons": "alan", "table": "tablo ya da vektör"}
+WHAT = {"raster": "raster", "vector": "vektör", "points": "nokta", "roads": "çizgi", "polygons": "alan", "table": "tablo ya da vektör", "cloud": "nokta bulutu"}
 
 
 @dataclass
@@ -143,7 +143,8 @@ def register(tool):
 for _group, _items in (("Vektör analizi", _VECTOR), ("Veri", _DATA)):
     for _key, (_title, _note, _params, _fn) in _items.items():
         register(Tool(_key, _group, _title, _note, _params, lambda v, p, fn=_fn: fn(v)))
-for _prefix, _family, _items in (("raster_", "Raster: ", rastertools.TOOLS), ("image_", "Görüntü: ", imagetools.TOOLS)):
+for _prefix, _family, _items in (("raster_", "Raster: ", rastertools.TOOLS), ("image_", "Görüntü: ", imagetools.TOOLS),
+                                 ("3d_", "3B: ", tools3d.TOOLS)):
     for _key, (_group, _title, _note, _params, _fn, _suffix, _ramp) in _items.items():
         register(Tool(_prefix + _key, _family + _group, _title, _note, _params, _fn, _suffix, _ramp))
 for _key, (_group, _title, _note, _params, _fn) in nettools.TOOLS.items():
@@ -162,6 +163,8 @@ def fits(layer, kind):
         return bool(layer.raster) and not layer.online
     if kind == "table":
         return layer.gdf is not None
+    if kind == "cloud":
+        return layer.kind == "vector" and Path(layer.path or "").suffix.lower() in core.CLOUD_EXT
     return layer.kind == "vector" and (kind == "vector" or layer.geometry_name() == SHAPES[kind])
 
 
@@ -225,7 +228,7 @@ def check(tool, values):
             v = arg[0][1] if v is None else next((d for t, d in arg if v in (t, d)), None)
             if v is None:
                 raise PaftaError(f"{where}: “{values[key]}” geçersiz. Seçenekler: {', '.join(t for t, _ in arg)}")
-        elif kind == "formula":
+        elif kind in ("formula", "file"):     # dosya türünde dördüncü değer yalnızca uzantıdır
             v = "" if v is None else str(v)
         else:
             v = str(arg or "") if v is None else str(v)
@@ -273,8 +276,8 @@ def execute(tool_id, values, path=None, name=None, rasters=()):
         out.raster_ramp, out.raster_reverse = rastertools.RAMPS[tool.ramp]
     layers = [out]
     for gdf in extra:
-        if gdf is not None and len(gdf):
-            layers.append(Layer(f"{source.name} - En ucuz yol" if source else tool.title, gdf))
+        if gdf is not None and (isinstance(gdf, Layer) or len(gdf)):
+            layers.append(gdf if isinstance(gdf, Layer) else Layer(f"{source.name} - En ucuz yol" if source else tool.title, gdf))
     return layers
 
 

@@ -127,3 +127,19 @@ def test_fill_gaps_is_linear():
     hole[5:20, 8:22] = np.nan
     assert cloud.fill_gaps(hole) == pytest.approx(z)
     assert np.isnan(cloud.fill_gaps(hole, 2)[12, 15]) and cloud.fill_gaps(hole, 2)[5, 8] == pytest.approx(z[5, 8])
+
+
+def test_fast_window_and_gap_filling_are_exact():
+    from scipy import ndimage
+    r = np.random.default_rng(2)
+    z = r.random((40, 55))
+    for k in (1, 3, 4, 9):
+        for other, eye in ((False, np.eye(2 * k + 1, dtype=bool)), (True, np.eye(2 * k + 1, dtype=bool)[::-1])):
+            assert np.array_equal(cloud._diagonal(z, k, np.minimum, other), ndimage.minimum_filter(z, footprint=eye, mode="constant", cval=np.inf))
+            assert np.array_equal(cloud._diagonal(z, k, np.maximum, other), ndimage.maximum_filter(z, footprint=eye, mode="constant", cval=-np.inf))
+    y, x = np.mgrid[:60, :70]
+    plane = 3 + 0.4 * x - 0.7 * y
+    holes = r.random(plane.shape) < 0.3
+    holes[20:28, 30:41] = True
+    holes[[0, -1]] = holes[:, [0, -1]] = False
+    assert np.allclose(cloud.fill_gaps(np.where(holes, np.nan, plane)), plane)

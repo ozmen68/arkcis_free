@@ -4,9 +4,9 @@ Windows için bağımsız, Türkçe masaüstü CBS uygulaması. ArcGIS Pro gerek
 
 Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarımı içermez.
 
-## Sürüm 0.8
+## Sürüm 0.9
 
-- **Veri:** `.gdb`, Shapefile, GeoPackage, GeoJSON, KML, DXF, GML, CSV, OpenStreetMap (.osm, .pbf) ve GeoTIFF açar. `.gdb`, Shapefile, GeoPackage, GeoJSON ve CSV olarak kaydeder.
+- **Veri:** `.gdb`, Shapefile, GeoPackage, GeoJSON, KML, DXF, GML, CSV, OpenStreetMap (.osm, .pbf), LiDAR (.las, .laz) ve GeoTIFF açar. `.gdb`, Shapefile, GeoPackage, GeoJSON ve CSV olarak kaydeder.
 - **Harita:** bir projede birden çok harita, gezinme, ölçek, koordinat dönüşümü, uzunluk ve alan ölçümü. Çizim arka planda yapılır; çok büyük görüntülerin yalnızca ekrandaki kısmı okunur.
 - **Sembol ve etiket:** kategori, dereceli renk ve boyut (doğal kırılma, eşit adet, eşit aralık, standart sapma), renk rampaları, tarama, çizgi ve nokta biçimleri, ifadeyle etiket, ölçeğe göre görünürlük.
 - **Çevrimiçi:** OpenStreetMap, XYZ, WMS, WMTS ve WFS katmanları.
@@ -20,6 +20,7 @@ Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarım
 - **Raster ve arazi:** 22 araç. Raster hesaplayıcı, yeniden sınıflandırma, komşuluk ve bölge istatistiği; eğim, bakı, gölgeli kabartma, eğrilik, eş yükselti; çukur doldurma, akış yönü ve birikimi, akarsu ağı, havza; enterpolasyon, yoğunluk, uzaklık, maliyet uzaklığı ve en ucuz yol; kesme ve dönüştürme.
 - **Görüntü:** 14 araç ve coğrafi referanslama penceresi. NDVI ve diğer indeksler, bant birleştirme, mozaik, keskinleştirme, temel bileşenler, süzgeçler, değişim algılama, eğitimli ve eğitimsiz sınıflandırma, doğruluk değerlendirme, parçalama, ONNX modeliyle derin öğrenme, RPC ortofoto. Sınıflı rasterlerin adları ve renkleri Görünüm penceresinden değişir.
 - **Ağ ve konum:** 14 araç ve haritaya tıklayarak rota çizen panel. Rota ve yol tarifi, en iyi durak sırası, hizmet alanı, en yakın tesis, maliyet matrisi, tesis yeri seçimi, araç rotaları, ağ denetimi; internetsiz ya da çevrimiçi adres eşleme; dengeli bölge tasarımı, Huff pazar payı, Thiessen alanları, alana göre özet.
+- **3B:** 18 araç, 3B sahne ve kesit penceresi. Sahnede harita araziye serilir, binalar kat ya da yükseklik alanıyla yükselir, 3B yüzeyler ve nokta bulutları kendi yüksekliğiyle görünür; resim ve glTF olarak kaydedilir. TIN, kazı ve dolgu hacmi, kesit, görüş hattı, görünür alan, güneşlenme; LiDAR'da zemin ayırma, arazi ve yüzey modeli, bina çıkarma, kesme ve süzme.
 - **Otomasyon:** aranabilir araç kutusu, toplu çalıştırma, yeniden açılabilen işlem geçmişi, kutularla model kurma, Python penceresi, eklentiler.
 - **Çıktı:** PDF ya da PNG.
 
@@ -64,6 +65,8 @@ Testler: `pip install pytest`, ardından `python -m pytest`. PostGIS testleri i�
 - `pafta/network.py`, `pafta/geocode.py`, `pafta/territory.py`, `pafta/osm.py`: yol ağı, adres eşleme, bölge ve pazar hesapları, OpenStreetMap dosyaları
 - `pafta/nettools.py`, `pafta/routeui.py`: ağ ve konum araçları, rota paneli
 - `pafta/imagery.py`, `pafta/imagetools.py`, `pafta/georefui.py`: görüntü işleme, araçları ve coğrafi referanslama penceresi
+- `pafta/surface.py`, `pafta/cloud.py`, `pafta/multipatch.py`: TIN, hacim, görünürlük; nokta bulutu; ArcGIS'in 3B yüzeyleri
+- `pafta/tools3d.py`, `pafta/scene3d.py`, `pafta/sceneui.py`: 3B araçları, sahne motoru, sahne ve kesit pencereleri
 - `pafta/tools.py`, `pafta/toolui.py`: araç kutusu, toplu çalıştırma, geçmiş, Python penceresi
 - `pafta/model.py`, `pafta/modelui.py`: model motoru ve model kurucu
 - `pafta/script.py`: `pafta` Python nesnesi, eklentiler, komut satırı

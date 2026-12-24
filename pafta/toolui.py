@@ -14,7 +14,8 @@ from . import core, nettools, script, tools
 from .widgets import FormDialog
 
 VECTOR_FILTER = "GeoPackage (*.gpkg);;Shapefile (*.shp);;GeoJSON (*.geojson);;Dosya veritabanı (*.gdb);;CSV (*.csv)"
-DATA_FILTER = "Veri (*.shp *.gpkg *.geojson *.json *.kml *.gml *.dxf *.csv *.tif *.tiff *.img *.asc *.vrt);;Tüm dosyalar (*)"
+CLOUD_FILTER = "Sıkıştırılmış nokta bulutu (*.laz);;Nokta bulutu (*.las)"
+DATA_FILTER = "Veri (*.las *.laz *.shp *.gpkg *.geojson *.json *.kml *.gml *.dxf *.csv *.tif *.tiff *.img *.asc *.vrt);;Tüm dosyalar (*)"
 
 
 class ToolForm(FormDialog):
@@ -49,7 +50,7 @@ class ToolForm(FormDialog):
             elif kind == "cell":
                 fields.append((key, label, "number", 1.0))
             elif kind == "file":
-                fields.append((key, label, "save", ("", VECTOR_FILTER)))
+                fields.append((key, label, "save", ("", CLOUD_FILTER if arg == ".laz" else VECTOR_FILTER)))
             elif kind == "formula":
                 if not rasters:
                     raise core.PaftaError(f"“{tool.title}” için haritada bir raster katmanı olmalı.")

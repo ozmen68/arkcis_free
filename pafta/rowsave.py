@@ -174,13 +174,13 @@ def plan(layer, info):
     p.global_id, p.locked = glob, locked
     gtype = str(info["geometry_type"] or "")
     has_m = gtype.endswith((" M", " ZM")) or gtype.startswith("Measured")
-    curved = any(w in gtype for w in ("Curve", "Surface", "Compound", "Circular", "TIN"))
+    curved = any(w in gtype for w in ("Curve", "Surface", "Compound", "Circular", "TIN", "GeometryCollection"))
     if locked and any(f not in layer.gdf for f in locked):
         p.dropped += [f for f in locked if f not in layer.gdf]
     if glob and any(str(f).lower() == glob.lower() for f in [*p.fields, *p.dropped]):
         raise PaftaError("GlobalID değerleri değiştirilemez." + ADVICE)
     if len(p.geometry) and (has_m or curved):
-        raise PaftaError(f"Katmanda eğri ya da M değeri var ({gtype}); geometri değişikliği kaynağa yazılamaz." + ADVICE)
+        raise PaftaError(f"Katmanda eğri, 3B yüzey (multipatch) ya da M değeri var ({gtype}); geometri değişikliği kaynağa yazılamaz." + ADVICE)
     if len(p.added) and has_m:
         raise PaftaError("Katmanda M değeri var; yeni nesne kaynağa yazılamaz." + ADVICE)
     if member and (len(p.geometry) or len(p.added) or len(p.deleted)):

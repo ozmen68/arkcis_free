@@ -47,7 +47,7 @@ jobs:
           pyinstaller --noconfirm --windowed --name Pafta
           --collect-all pyogrio --collect-all rasterio --collect-all pyproj --collect-all shapely
           --collect-all psycopg --collect-all psycopg_binary --collect-submodules scipy --collect-submodules sklearn --collect-all onnxruntime --collect-submodules skimage.morphology --collect-data skimage
-          --hidden-import csv --hidden-import sqlite3 --hidden-import statistics --hidden-import urllib.request
+          --hidden-import lazrs --hidden-import csv --hidden-import sqlite3 --hidden-import statistics --hidden-import urllib.request
           --hidden-import xml.etree.ElementTree --hidden-import zipfile --hidden-import shutil --hidden-import glob
           --hidden-import random --hidden-import smtplib --hidden-import email.message --hidden-import scipy.stats
           pafta_baslat.py
