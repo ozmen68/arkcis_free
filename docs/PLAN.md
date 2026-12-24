@@ -22,8 +22,8 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 7. Görüntü (Image Analyst, Reality) | Bant işlemleri, sınıflandırma, coğrafi referanslama, ortofoto, derin öğrenme | Hazır (0.7) |
 | 8. Ağ ve konum (Network Analyst, StreetMap, Business Analyst, Territory Design) | Rota, hizmet alanı, tesis yerleştirme, adres eşleme, bölge tasarımı, OpenStreetMap dosyaları | Hazır (0.8) |
 | 9. 3B (3D Analyst) | 3B sahne, TIN, LiDAR, görünürlük, hacim | Hazır (0.9) |
-| 10. İstatistik (Geostatistical Analyst) | Kriging, mekânsal istatistik, kümeleme, zaman ve grafikler | Sırada |
-| 11. Paylaşım ve iş akışı (Publisher, Data Interoperability, Data Reviewer, Workflow Manager) | Harita paketi, web yayını, veri dönüştürme, kalite denetimi, iş akışı | |
+| 10. İstatistik (Geostatistical Analyst) | Kriging, mekânsal istatistik, kümeleme, regresyon, zaman ve grafikler | Hazır (0.10) |
+| 11. Paylaşım ve iş akışı (Publisher, Data Interoperability, Data Reviewer, Workflow Manager) | Harita paketi, web yayını, veri dönüştürme, kalite denetimi, iş akışı | Sırada |
 | 12. Sektör araçları (Indoors, Aviation, Maritime, Bathymetry, Linear Referencing, Topographic Mapping) | Bina içi, havacılık, denizcilik, batimetri, doğrusal referans, topoğrafik üretim | |
 
 Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pro/latest/get-started/overview-of-extensions-in-arcgis-pro.html) alındı. Aşama sırası bizim kararımız: sonraki aşamalar öncekilerin üzerine kurulur.
@@ -36,6 +36,9 @@ Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pr
 - 3B (multipatch) katmanlar açılır ve 3B sahnede görünür; ama yüzeyleri değiştirilip kaynağa geri yazılamaz, dokuları (kaplama resimleri) okunmaz.
 - 3B sahne 0.9'da Windows'ta yazılımsal sürücüyle denendi, gerçek ekran kartıyla denenmedi. Sonraki derlemelerde sahne testleri Linux'ta çalışır.
 - 3B sahne haritanın o anki görünümünü gösterir ve OpenGL 3.2 destekli ekran kartı ister. Sahnede çizim ve düzenleme, bina gölgesi, animasyon ve zemin altı görünümü yoktur. Nokta bulutundan en çok 2 milyon nokta gösterilir; araçlar dosyanın tamamını kullanır.
+- Kriging sıradan ve eğilimli türdedir; eş değişkenli (co-kriging) ve deneysel Bayes kriging yoktur. Sonuç en çok 10 milyon hücredir.
+- Yerel regresyon (GWR) en çok 10.000, bitişik gruplama 30.000, Ripley K 20.000 nesneyle çalışır.
+- Zaman çubuğu tek bir tarih alanını izler; başlangıç ve bitişi ayrı alanlarda tutulan kayıtları süre boyunca göstermez.
 - Güneşlenme en çok 4 milyon hücreyle, TIN en çok 2 milyon noktayla çalışır.
 - Drone fotoğraflarından ortofoto ve 3B model üretimi (fotogrametri) yoktur; ArcGIS Reality karşılığı 12. aşamada ele alınacak. RPC katsayılı uydu görüntüsü ve denetim noktalı görüntü desteklenir.
 - Derin öğrenme yalnızca hazır bir ONNX bölütleme modelini çalıştırır; model eğitmez, nesne algılama modellerini açmaz.

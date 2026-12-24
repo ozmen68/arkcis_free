@@ -31,7 +31,7 @@ class TimeBar(QWidget):
     def __init__(self, host):
         super().__init__()
         self.host, self.edges, self._quiet = host, None, False
-        self.layer, self.field = _combo(wide=14), _combo(wide=10)
+        self.layer, self.field = _combo(wide=10), _combo(wide=8)
         self.layer.currentIndexChanged.connect(lambda _: self._fields())
         self.field.activated.connect(lambda _: self._picked())
         self.every, self.step = QSpinBox(minimum=1, maximum=999), _combo(timestat.STEPS, 6)
@@ -45,18 +45,18 @@ class TimeBar(QWidget):
         self.close_ = QPushButton("Kapat", clicked=lambda: self.toggle(False))
         self.slider = QSlider(Qt.Horizontal)
         self.slider.valueChanged.connect(lambda _: self.apply())
-        self.label = QLabel(minimumWidth=190)
+        self.label = QLabel(minimumWidth=150)
         self.timer = QTimer(self, interval=700)
         self.timer.timeout.connect(self._tick)
         top, low = QHBoxLayout(), QHBoxLayout()
         for w in (self.play, self.label):
             top.addWidget(w)
         top.addWidget(self.slider, 1)
+        for w in (self.save, self.close_):
+            top.addWidget(w)
         for w in (QLabel("Katman"), self.layer, QLabel("Tarih"), self.field, QLabel("Adım"), self.every, self.step, self.total):
             low.addWidget(w)
         low.addStretch(1)
-        for w in (self.save, self.close_):
-            low.addWidget(w)
         box = QVBoxLayout(self)
         box.setContentsMargins(8, 6, 8, 6)
         box.addLayout(top)

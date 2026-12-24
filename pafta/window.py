@@ -7,6 +7,7 @@ from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import pyogrio
 import shapely
 from PySide6.QtCore import QCoreApplication, QObject, QRunnable, QSettings, QSize, QStandardPaths, Qt, QThreadPool, Signal
@@ -2044,6 +2045,32 @@ def self_test():
             assert len(np.unique(scene.image(120, 90).reshape(-1, 3), axis=0)) > 5
             scene.export(tmp / "s.gltf")
             scene.close()
+        r = np.random.default_rng(0)
+        a, b = r.normal(size=80), r.normal(size=80)
+        many = core.Layer("i", gpd.GeoDataFrame({"a": a, "b": b, "y": a - b + r.normal(size=80) * .1, "s": np.where(a > 0, "x", "z"), "t": pd.Timestamp("2024-01-01") + pd.to_timedelta(np.arange(80) * 3, "D")},
+                                                geometry=shapely.points(r.uniform(0, 900, (80, 2)) + [5e5, 44e5]), crs=5254))
+        for name, more in (("hot", {"field": "y"}), ("lisa", {"field": "y", "tries": 99}), ("groups", {"fields": ["a", "b"], "count": 3}), ("density", {"method": "HDBSCAN", "least": 5}),
+                           ("regress", {"y": "y", "fields": ["a", "b"]}), ("gwr", {"y": "y", "fields": ["a"]}), ("forest", {"y": "s", "fields": ["a"]}), ("emerging", {"time": "t", "cell": 200})):
+            assert tools.execute("stat_" + name, {"layer": many, **more})
+        assert tools.execute("stat_krige", {"v": many, "field": "y", "cell": 50}, str(tmp / "kr.tif"))[0].raster
+        win.layers, win.crs = [many], many.crs
+        win.sync(0)
+        chart = win.open_chart()
+        for i in range(chart.kind.count()):
+            chart.kind.setCurrentIndex(i)
+            chart.view.grab()
+            assert chart.plot is not None, chart.view.error
+        for name in ("g.png", "g.svg"):
+            chart.save_image(str(tmp / name))
+            assert (tmp / name).stat().st_size > 500
+        chart.close()
+        win.show()
+        win.time.toggle(True)
+        from PIL import Image
+        shots = [Image.fromarray(s) for s in win.time.frames()()]
+        shots[0].save(tmp / "z.gif", save_all=True, append_images=shots[1:])
+        assert len(shots) > 3 and (tmp / "z.gif").stat().st_size > 500
+        win.time.toggle(False)
         import psycopg
         assert psycopg.pq.__impl__ == "binary"
         win.canvas.stop()
