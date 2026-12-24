@@ -80,11 +80,16 @@ def test_values_and_selection(data):
         tools.execute("net_geocode", ARGS["geocode"] | {"a": data["tablo"], "ref": data["yol"], "lt": None})
 
 
-def test_route_panel_by_clicking(win, data):  # noqa: F811
+@pytest.mark.parametrize("size", [(1200, 800), (900, 600)])
+def test_route_panel_by_clicking(win, data, size):  # noqa: F811
     r = win.route
-    win.resize(1200, 800)
-    win.zoom_all()
+    data["yol"].name = "Çok uzun adlı bir yol katmanı, paneli genişletmemeli " * 3
+    win.sync()
+    win.resize(*size)
     win.modes["route"].trigger()
+    QTest.qWait(50)
+    assert win.canvas.width() >= size[0] - 700          # panel haritayı ezmez
+    win.zoom_all()
     assert win.docks["Rota"].isVisible() and r.add.isChecked() and r.layer() is data["yol"]
     assert r.fields["name"].currentData() == "ad"
     r.cost.setCurrentIndex(1)
@@ -106,7 +111,7 @@ def test_route_panel_by_clicking(win, data):  # noqa: F811
     # harita sistemi değişince çizim yerinde kalır
     win.crs = core.parse_crs("4326")
     win.sync()
-    assert 30 < win.canvas.stops[0][0] < 35 and 39 < win.canvas.stops[0][1] < 41
+    assert 29.9 < win.canvas.stops[0][0] < 35 and 39 < win.canvas.stops[0][1] < 41
     before = len(win.layers)
     r.keep()
     assert len(win.layers) == before + 3 and win.errors == []

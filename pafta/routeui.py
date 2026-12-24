@@ -5,7 +5,7 @@ import geopandas as gpd
 import shapely
 from pyproj import Transformer
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QListWidget, QListWidgetItem, QPushButton,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QListWidget, QListWidgetItem, QPushButton, QSizePolicy,
                                QTextBrowser, QVBoxLayout, QWidget)
 
 from . import nettools, network
@@ -35,7 +35,13 @@ class RoutePanel(QWidget):
         self.order = QComboBox()
         for text, value in nettools.ORDER.items():
             self.order.addItem(text, value)
-        self.crossing = QCheckBox("Çizgilerin kesiştiği her yer kavşaktır")
+        for w in (self.roads, self.cost, self.order, *self.fields.values()):    # uzun adlar paneli genişletip haritayı daraltmasın
+            w.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            w.setMinimumContentsLength(10)
+        self.default.setMinimumWidth(80)
+        self.default.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.crossing = QCheckBox("Her kesişme kavşaktır")
+        self.crossing.setToolTip("Çizgiler ortak köşesi olmadan kesişiyorsa işaretle. Köprü ve alt geçitler de kavşak sayılır.")
         self.stops = QListWidget()
         self.stops.setDragDropMode(QAbstractItemView.InternalMove)
         self.text = QTextBrowser()

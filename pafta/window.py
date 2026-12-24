@@ -315,7 +315,7 @@ class MainWindow(QMainWindow):
             group.addAction(a)
             bar.addAction(a)
             self.modes[mode] = a
-        self.modes["route"].triggered.connect(lambda _: (self.docks["Rota"].show(), self.docks["Rota"].raise_()))
+        self.modes["route"].triggered.connect(lambda _: self.show_route())
         self.modes["pan"].setChecked(True)
         bar.addSeparator()
         for a, text in ((full, "Tümünü göster"), (tab, "Tablo"), (out, "Çıktı al"), (page, "Sayfa düzeni")):
@@ -1464,6 +1464,13 @@ class MainWindow(QMainWindow):
             self.log.add({**entry, "seconds": time.monotonic() - start, "error": text})
             self.error(text)
         return self.run(f"{tool.title} çalışıyor…", lambda: tools.execute(key, v, path, None, rasters), done, fail)
+
+    def show_route(self):
+        dock = self.docks["Rota"]
+        if not dock.isVisible():
+            dock.show()
+            self.resizeDocks([dock], [330], Qt.Horizontal)
+        dock.raise_()
 
     def repeat_tool(self, entry):
         names = {l.name: l for l in self.layers}
