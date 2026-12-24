@@ -4,9 +4,9 @@ Windows için bağımsız, Türkçe masaüstü CBS uygulaması. ArcGIS Pro gerek
 
 Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarımı içermez.
 
-## Sürüm 0.10
+## Sürüm 0.11
 
-- **Veri:** `.gdb`, Shapefile, GeoPackage, GeoJSON, KML, DXF, GML, CSV, OpenStreetMap (.osm, .pbf), LiDAR (.las, .laz) ve GeoTIFF açar. `.gdb`, Shapefile, GeoPackage, GeoJSON ve CSV olarak kaydeder.
+- **Veri:** `.gdb`, Shapefile, GeoPackage, GeoJSON, KML, DXF, GML, CSV, OpenStreetMap (.osm, .pbf), LiDAR (.las, .laz) ve GeoTIFF açar. `.gdb`, Shapefile, GeoPackage, GeoJSON ve CSV, Excel, ODS, KML, GML, DXF, FlatGeobuf, GPX ve MapInfo olarak kaydeder.
 - **Harita:** bir projede birden çok harita, gezinme, ölçek, koordinat dönüşümü, uzunluk ve alan ölçümü. Çizim arka planda yapılır; çok büyük görüntülerin yalnızca ekrandaki kısmı okunur.
 - **Sembol ve etiket:** kategori, dereceli renk ve boyut (doğal kırılma, eşit adet, eşit aralık, standart sapma), renk rampaları, tarama, çizgi ve nokta biçimleri, ifadeyle etiket, ölçeğe göre görünürlük.
 - **Çevrimiçi:** OpenStreetMap, XYZ, WMS, WMTS ve WFS katmanları.
@@ -23,6 +23,10 @@ Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarım
 - **3B:** 18 araç, 3B sahne ve kesit penceresi. Sahnede harita araziye serilir, binalar kat ya da yükseklik alanıyla yükselir, 3B yüzeyler ve nokta bulutları kendi yüksekliğiyle görünür; resim ve glTF olarak kaydedilir. TIN, kazı ve dolgu hacmi, kesit, görüş hattı, görünür alan, güneşlenme; LiDAR'da zemin ayırma, arazi ve yüzey modeli, bina çıkarma, kesme ve süzme.
 - **İstatistik:** 14 araç. Kriging (hata yüzeyi ve çapraz doğrulamayla), mekânsal özilinti, sıcak nokta (Gi*), yerel Moran, Ripley K, dağılım ölçüleri, yoğunluğa ve benzerliğe göre kümeleme, regresyon, yerel regresyon (GWR), rastgele orman, uzay-zaman sıcak noktaları.
 - **Grafikler ve zaman:** haritayla ortak seçimli 7 grafik türü (histogram, çubuk, saçılım, zaman çizgisi, kutu, ısı tablosu, normal dağılım denetimi); PNG, SVG ve CSV çıktısı. Zaman çubuğu tarihli katmanları adım adım oynatır, GIF olarak kaydeder.
+- **Paylaşım:** haritaları, verileri ve sayfaları tek dosyada toplayan proje paketi; tarayıcıda açılan tek dosyalık web haritası; ağda WMS ve OGC API - Features yayını; katman görünümü dosyaları.
+- **Veri dönüştürme:** dosyaları toplu dönüştürme, alanları eşleyerek dönüştürme, katmana başka şemadaki veriyi ekleme.
+- **Veri kalitesi:** öznitelik, geometri ve topoloji kuralları; hatalar haritada katman olarak görünür, HTML raporu alınır. Kurallar projeyle saklanır.
+- **İş akışı:** adım listesi, sorumlu ve notlar; adımın aracı panelden açılır ve çalışınca adım kendiliğinden biter. İşlem geçmişinden de oluşturulur.
 - **Otomasyon:** aranabilir araç kutusu, toplu çalıştırma, yeniden açılabilen işlem geçmişi, kutularla model kurma, Python penceresi, eklentiler.
 - **Çıktı:** PDF ya da PNG.
 
@@ -71,6 +75,8 @@ Testler: `pip install pytest`, ardından `python -m pytest`. PostGIS testleri i�
 - `pafta/tools3d.py`, `pafta/scene3d.py`, `pafta/sceneui.py`: 3B araçları, sahne motoru, sahne ve kesit pencereleri
 - `pafta/geostat.py`, `pafta/spatialstat.py`, `pafta/timestat.py`, `pafta/stattools.py`: kriging, mekânsal istatistik, zaman hesapları ve İstatistik menüsündeki araçlar
 - `pafta/charts.py`, `pafta/chartui.py`, `pafta/timeui.py`: grafik hesapları, grafik penceresi, zaman çubuğu
+- `pafta/package.py`, `pafta/webmap.py`, `pafta/webmap.html`, `pafta/server.py`: proje paketi, web haritası, ağda yayın
+- `pafta/quality.py`, `pafta/convert.py`, `pafta/workflow.py`, `pafta/shareui.py`: veri kalitesi, dönüştürme, iş akışı ve pencereleri
 - `pafta/tools.py`, `pafta/toolui.py`: araç kutusu, toplu çalıştırma, geçmiş, Python penceresi
 - `pafta/model.py`, `pafta/modelui.py`: model motoru ve model kurucu
 - `pafta/script.py`: `pafta` Python nesnesi, eklentiler, komut satırı

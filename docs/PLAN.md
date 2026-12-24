@@ -23,8 +23,8 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 8. Ağ ve konum (Network Analyst, StreetMap, Business Analyst, Territory Design) | Rota, hizmet alanı, tesis yerleştirme, adres eşleme, bölge tasarımı, OpenStreetMap dosyaları | Hazır (0.8) |
 | 9. 3B (3D Analyst) | 3B sahne, TIN, LiDAR, görünürlük, hacim | Hazır (0.9) |
 | 10. İstatistik (Geostatistical Analyst) | Kriging, mekânsal istatistik, kümeleme, regresyon, zaman ve grafikler | Hazır (0.10) |
-| 11. Paylaşım ve iş akışı (Publisher, Data Interoperability, Data Reviewer, Workflow Manager) | Harita paketi, web yayını, veri dönüştürme, kalite denetimi, iş akışı | Sırada |
-| 12. Sektör araçları (Indoors, Aviation, Maritime, Bathymetry, Linear Referencing, Topographic Mapping) | Bina içi, havacılık, denizcilik, batimetri, doğrusal referans, topoğrafik üretim | |
+| 11. Paylaşım ve iş akışı (Publisher, Data Interoperability, Data Reviewer, Workflow Manager) | Harita paketi, web yayını, veri dönüştürme, kalite denetimi, iş akışı | Hazır (0.11) |
+| 12. Sektör araçları (Indoors, Aviation, Maritime, Bathymetry, Linear Referencing, Topographic Mapping) | Bina içi, havacılık, denizcilik, batimetri, doğrusal referans, topoğrafik üretim | Sırada |
 
 Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pro/latest/get-started/overview-of-extensions-in-arcgis-pro.html) alındı. Aşama sırası bizim kararımız: sonraki aşamalar öncekilerin üzerine kurulur.
 
@@ -46,6 +46,11 @@ Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pr
 - Türkiye için hazır adres veritabanı yoktur; adres eşleme senin yer verinle, OpenStreetMap adresleriyle ya da çevrimiçi sunucuyla yapılır.
 - Modellerde döngü ve koşullu dal yoktur; bunlar Python betiğiyle yapılır.
 - Python penceresi, o sırada süren tek bir uzun hesabı yarıda kesemez; hesap bitince durur.
+- Ağda yayında parola ve WFS yoktur; yerine OGC API - Features sunulur. Yayın, başlatıldığı andaki veriyi gösterir ve Pafta kapanınca durur.
+- Web haritası en fazla 200.000 nesne ve 80 MB olabilir. OpenStreetMap altlığı, diskten açılan sayfada sunucu tarafından reddedilebilir.
+- DXF çıktısı yalnızca çizimi taşır, öznitelikler yazılmaz.
+- Kaydedilmemiş düzenlemesi olan bir katman pakete girerken değer listeleri gibi veritabanı kurallarını taşımaz.
+- İş akışı tek bilgisayarda çalışır; kişilere görev dağıtan bir sunucu yoktur.
 
 ## Dış veriye ya da hizmete bağlı olanlar
 

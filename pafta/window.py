@@ -2106,6 +2106,24 @@ def self_test():
         shots[0].save(tmp / "z.gif", save_all=True, append_images=shots[1:])
         assert len(shots) > 3 and (tmp / "z.gif").stat().st_size > 500
         win.time.toggle(False)
+        from urllib.request import ProxyHandler, build_opener
+        from . import convert, package, quality, server, webmap, workflow
+        small = core.Layer("p", many.gdf.drop(columns="t"))
+        assert webmap.write(tmp / "h.html", "Harita", [small], small.crs, small.gdf.total_bounds.tolist()) > 1000
+        site = server.Publisher("Harita", [small], small.crs, small.gdf.total_bounds.tolist(), 0)
+        with build_opener(ProxyHandler({})).open(site.url + "ogc/collections?f=json", timeout=20) as r:
+            assert r.status == 200
+        site.stop()
+        flow = workflow.new("Akış")
+        flow["steps"].append(workflow.step("Bir"))
+        package.pack(tmp / "p.paftapaket", "p", [("Harita", [small], small.crs, None)], extra={"workflows": [flow]})
+        opened = package.unpack(tmp / "p.paftapaket", tmp / "paket")
+        assert workflow.clean(core.project_extra(opened)["workflows"])[0]["steps"][0]["title"] == "Bir"
+        assert len(quality.run([small], [quality.rule("p", "codes", field="s", values="x")], small.crs)[0])
+        for ext in (".xlsx", ".kml", ".dxf"):
+            core.export(small.gdf, tmp / f"d{ext}")
+        (tmp / "yeni").mkdir()
+        assert not convert.convert_files([tmp / "d.kml"], tmp / "yeni", ".gpkg")[1]
         import psycopg
         assert psycopg.pq.__impl__ == "binary"
         win.canvas.stop()
