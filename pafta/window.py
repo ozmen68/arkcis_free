@@ -2011,7 +2011,7 @@ def self_test():
         try:
             scene = scene3d.Scene()
         except core.PaftaError as exc:      # ekran kartı olmayan bilgisayar
-            print(exc)
+            assert "--3b-zorunlu" not in sys.argv, str(exc)
         else:
             scene.load(solid)
             scene.reset()

@@ -41,6 +41,23 @@ jobs:
           python-version: "3.13"
           cache: pip
       - run: pip install -r requirements.txt pytest pyinstaller onnx
+      # Yalnızca 0.9 için: derleme makinesinde ekran kartı yok. Pakete girmez, sürümden sonra kaldırılacak.
+      - name: Mesa ile yazılımsal OpenGL
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONUTF8: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release view --repo pal1000/mesa-dist-win --json tagName -q .tagName
+          gh release download --repo pal1000/mesa-dist-win --pattern '*release-msvc.7z' --output mesa.7z
+          if ($LASTEXITCODE -ne 0) { throw 'Mesa indirilemedi' }
+          Get-FileHash mesa.7z | Format-List
+          7z x mesa.7z -omesa x64/opengl32.dll x64/libgallium_wgl.dll
+          python -c "from pafta import scene3d; print('Mesa olmadan 3B:', scene3d.usable())"
+          Copy-Item mesa/x64/*.dll (Split-Path (python -c "import sys; print(sys.executable)"))
+          python -c "from pafta import scene3d; print('Mesa ile 3B:', scene3d.usable()); assert scene3d.usable()"
+          if ($LASTEXITCODE -ne 0) { throw 'Mesa ile 3B sahne çalışmadı' }
       - run: python -m pytest -q
       - name: Paketi oluştur
         run: >
@@ -59,6 +76,14 @@ jobs:
           $p = Start-Process dist/Pafta/Pafta.exe -ArgumentList '--self-test' -PassThru
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Paket 2 dakikada yanıt vermedi' }
           if ($p.ExitCode -ne 0) { throw "Paket denemesi başarısız: $($p.ExitCode)" }
+          Copy-Item mesa/x64/*.dll dist/Pafta
+          $p = Start-Process dist/Pafta/Pafta.exe -ArgumentList '--self-test','--3b-zorunlu' -PassThru
+          $done = $p.WaitForExit(120000)
+          if (-not $done) { $p.Kill() }
+          Start-Sleep 2
+          Remove-Item dist/Pafta/opengl32.dll, dist/Pafta/libgallium_wgl.dll -ErrorAction Stop
+          if (-not $done) { throw '3B denemesi 2 dakikada yanıt vermedi' }
+          if ($p.ExitCode -ne 0) { throw "3B denemesi başarısız: $($p.ExitCode)" }
           Copy-Item docs/ornek_betik.py betik.py
           $p = Start-Process dist/Pafta/Pafta.exe -ArgumentList '--betik','betik.py' -PassThru
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Betik 2 dakikada bitmedi' }
