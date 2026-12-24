@@ -54,7 +54,7 @@ class Layer:
     _next = 0
     STYLE = ("name", "color", "width", "size", "opacity", "visible", "label_field", "cat_field", "cats", "grad",
              "fill", "pattern", "line_style", "marker", "label_expr", "label_size", "label_color",
-             "min_scale", "max_scale", "raster_ramp", "raster_reverse", "attribution", "stretch", "raster_classes")
+             "min_scale", "max_scale", "raster_ramp", "raster_reverse", "attribution", "stretch", "raster_classes", "time_field")
 
     def __init__(self, name, gdf=None, path=None, sublayer=None, raster=None, geom_type=None,
                  online=False, attribution=""):
@@ -82,7 +82,8 @@ class Layer:
         self.rules = None  # gdb.Rules: değer listeleri ve alt türler
         self.fids = None   # veritabanındaki kayıt numaraları; yeni nesnede -1
         self.geom_type = geom_type  # boş katmanda da türü bilmek için: Point, LineString, Polygon
-        self.mask = self._masked = None     # zaman çubuğu: yalnızca işaretli satırlar görünür
+        self.time_field = None      # zaman çubuğunun izlediği alan
+        self.window = self._masked = self._times = None     # (başlangıç ya da None, bitiş): yalnızca bu aralık görünür
         self.set_data(gdf)
 
     # --- veri -----------------------------------------------------------
@@ -143,15 +144,34 @@ class Layer:
     def geoms(self, crs):
         """Harita koordinat sistemindeki geometriler ve uzamsal dizin."""
         key = crs.to_wkt() if crs else None
-        if self.mask is not None and len(self.mask) == len(self.gdf):
-            hit = self._masked
-            if hit is None or hit[0] is not self.mask or hit[1] != key or hit[2] is not self._cache:
-                arr, _, bounds = self._geoms(crs, key)
-                arr, bounds = arr.copy(), bounds.copy()
-                arr[~self.mask], bounds[~self.mask] = None, np.nan
-                hit = self._masked = (self.mask, key, self._cache, (arr, shapely.STRtree(arr), bounds))
-            return hit[3]
-        return self._geoms(crs, key)
+        if self.window is None or self.time_field not in self.gdf.columns:
+            return self._geoms(crs, key)
+        hit = self._masked
+        if hit is None or hit[0] != (self.window, self.time_field, key) or hit[1] is not self._cache:
+            off = ~self.in_window()
+            arr, _, bounds = self._geoms(crs, key)
+            arr, bounds = arr.copy(), bounds.copy()
+            arr[off], bounds[off] = None, np.nan
+            hit = self._masked = ((self.window, self.time_field, key), self._cache, (arr, shapely.STRtree(arr), bounds))
+        return hit[2]
+
+    def when(self):
+        """Zaman alanı tarih olarak; veri değişene kadar saklanır."""
+        from . import timestat
+        hit = self._times
+        if hit is None or hit[0] is not self.gdf or hit[1] != self.time_field:
+            hit = self._times = (self.gdf, self.time_field, timestat.times(self.gdf[self.time_field]).to_numpy())
+        return hit[2]
+
+    def in_window(self):
+        """Zaman çubuğunun gösterdiği satırlar. Tarihi boş olanlar gizlenir."""
+        try:
+            t = self.when()
+        except PaftaError:
+            return np.zeros(len(self.gdf), bool)
+        low, high = self.window
+        with np.errstate(invalid="ignore"):
+            return (t < np.datetime64(high)) & (True if low is None else t >= np.datetime64(low))
 
     def _geoms(self, crs, key):
         hit = self._cache.get(key)
@@ -506,6 +526,14 @@ def fold(text):
 
 def is_number(values):
     return pd.api.types.is_numeric_dtype(values.dtype) and not pd.api.types.is_bool_dtype(values.dtype)
+
+
+_ALPHABET = {c: i for i, c in enumerate("0123456789aâbcçdefgğhıiîjklmnoöpqrsştuüûvwxyz")}
+
+
+def sort_key(text):
+    """Türkçe alfabeye göre sıralama anahtarı."""
+    return [_ALPHABET.get(c, ord(c) + 100 if c.isalpha() else -1) for c in str(text).replace("I", "ı").replace("İ", "i").lower()]
 
 
 def round_step(value):

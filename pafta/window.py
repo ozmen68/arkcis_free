@@ -23,6 +23,7 @@ from . import raster, script, tools
 from .georefui import GeorefWindow
 from .layoutui import LayoutWindow
 from .modelui import ModelWindow
+from .timeui import TimeBar
 from .toolui import BatchDialog, History, PluginDialog, PythonPanel, Toolbox, ToolForm
 from .routeui import RoutePanel
 from .widgets import AttributeTable, DomainDialog, FormDialog, MapCanvas, StyleDialog, TopologyDialog
@@ -100,6 +101,9 @@ class MainWindow(QMainWindow):
         box.setSpacing(0)
         box.addWidget(self.tabs)
         box.addWidget(self.canvas, 1)
+        self.time = TimeBar(self)
+        self.time.hide()
+        box.addWidget(self.time)
         self.setCentralWidget(middle)
         self._docks()
         self._status()
@@ -288,6 +292,9 @@ class MainWindow(QMainWindow):
                     "Kesit hattını tıklayarak çiz, çift tıklayarak bitir. Esc vazgeçer")))
                 self.modes_extra = {"profile": a}
                 act(m, "Çizgi katmanının kesiti", self.profile_of_layer)
+            if family == "İstatistik":
+                act(m, "Yeni grafik…", self.open_chart, "Ctrl+Shift+G")
+                act(m, "Zaman çubuğu", self.time.toggle, "Ctrl+Shift+T")
             for t in [t for t in tools.ALL.values() if t.group.startswith(family + ": ")]:
                 if t.group not in groups:
                     groups[t.group] = m.addMenu(t.group.removeprefix(family + ": "))
@@ -379,6 +386,7 @@ class MainWindow(QMainWindow):
 
     def _edited(self, text=""):
         self.touch()
+        self.time.refresh()
         self.table.set_layer(self.current())
         self._show_handles()
         self.canvas.refresh()
@@ -411,6 +419,13 @@ class MainWindow(QMainWindow):
             self.model_windows = [w for w in self.model_windows if w.isVisible()] + [win]
             win.show()
         return win if ok else None
+
+    def open_chart(self):
+        from .chartui import ChartWindow
+        layer = self.need()
+        if layer is None or not len(layer.gdf):
+            return self.error("Katmanda kayıt yok.") if layer is not None else None
+        return self._tool_window(lambda: ChartWindow(self, layer))
 
     def open_scene(self):
         """Haritanın görünümünü 3B pencerede açar; açık pencere varsa onu öne getirir."""
@@ -1038,6 +1053,7 @@ class MainWindow(QMainWindow):
         self._title()
         self.route.refresh()
         self.route.show_track()
+        self.time.refresh()
         self.canvas.refresh()
 
     # --- haritalar
@@ -1192,6 +1208,7 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         for text, fn in (("Katmana yakınlaş", self.zoom_layer), ("Görünüm…", self.edit_style),
                          ("Öznitelik tablosu", self.docks["Öznitelik tablosu"].show),
+                         ("Grafik…", self.open_chart),
                          ("Koordinat sistemini tanımla…", self.define_crs),
                          ("Dışa aktar…", self.export_layer), ("Kaldır", self.remove_layer)):
             menu.addAction(text, fn)
@@ -1396,6 +1413,14 @@ class MainWindow(QMainWindow):
             self._show_handles()
             self.canvas.refresh()
             self.message.setText(f"{int(layer.selected.sum())} nesne seçildi")
+
+    def selection_from(self, layer):
+        """Grafikte yapılan seçimi haritaya ve tabloya yansıtır."""
+        if self.table.layer is layer:
+            self.table.sync()
+        self._show_handles()
+        self.canvas.refresh()
+        self.message.setText(f"{layer.name}: {int(layer.selected.sum())} nesne seçildi")
 
     def clear_selection(self):
         for layer in self.layers:

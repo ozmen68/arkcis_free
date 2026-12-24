@@ -52,6 +52,7 @@ class MapCanvas(QWidget):
     dragged = Signal(object, object)  # başlangıç, bitiş
     stopAdded = Signal(float, float)
     modeChanged = Signal(str)
+    refreshed = Signal()            # katman, seçim ya da görünüm değişti
 
     def __init__(self):
         super().__init__()
@@ -163,6 +164,7 @@ class MapCanvas(QWidget):
 
     # --- çizim
     def refresh(self, delay=False):
+        self.refreshed.emit()
         self.viewChanged.emit()
         self._timer.start(90 if delay else 0)
         self.update()

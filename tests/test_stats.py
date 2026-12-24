@@ -159,12 +159,19 @@ def test_forms_offer_number_fields_and_history_keeps_them():
 def test_hidden_by_time():
     c = city(50)
     crs = core.parse_crs("5254")
-    whole = c.geoms(crs)
-    c.mask = np.arange(50) < 10
+    whole_gdf = c.gdf
+    c.time_field, c.window = "tarih", (pd.Timestamp("2024-03-01"), pd.Timestamp("2024-09-01"))
+    want = c.gdf["tarih"].between("2024-03-01", "2024-08-31")
     arr, tree, bounds = c.geoms(crs)
-    assert sum(g is not None for g in arr) == 10 and np.isfinite(bounds).all(1).sum() == 10
+    assert 0 < want.sum() < 50 and [g is not None for g in arr] == want.tolist() and np.isfinite(bounds).all(1).sum() == want.sum()
     assert c.geoms(crs)[1] is tree
-    c.mask = None
+    gdf = c.gdf.copy()
+    gdf["tarih"] = pd.Timestamp("2024-04-01")       # veri değişince eski süzgeç kalmaz
+    c.edit(gdf)
+    assert all(g is not None for g in c.geoms(crs)[0])
+    c.edit(whole_gdf)
+    c.window = None
+    whole = c.geoms(crs)
     assert c.geoms(crs)[1] is whole[1]
 
 

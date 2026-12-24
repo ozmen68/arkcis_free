@@ -6,10 +6,10 @@ import shapely
 from scipy import sparse, stats
 from scipy.spatial import cKDTree
 
-from . import spatialstat
+from . import core, spatialstat
 from .core import PaftaError
 
-STEPS = {"Saat": "h", "Gün": "D", "Hafta": "W-MON", "Ay": "M", "Üç ay": "Q", "Yıl": "Y"}
+STEPS = {"Saat": "h", "Gün": "D", "Hafta": "W", "Ay": "M", "Üç ay": "Q", "Yıl": "Y"}
 MAX_STEPS = 2000
 
 
@@ -55,6 +55,16 @@ def time_fields(layer):
         if t.notna().mean() > .9:
             out.append(f)
     return out
+
+
+def steps(low, high, step="Ay", every=1):
+    """low ile high arasını kapsayan takvim adımlarının sınırları (adım sayısı + 1 zaman)."""
+    freq = STEPS[step]
+    a, b = pd.Timestamp(low).to_period(freq), pd.Timestamp(high).to_period(freq)
+    count = (b.ordinal - a.ordinal) // int(every) + 1
+    if count > MAX_STEPS:
+        raise PaftaError(f"Çok fazla zaman dilimi oluşuyor ({core.fmt(count, 0)}). Daha uzun bir adım seç.")
+    return pd.PeriodIndex.from_ordinals(a.ordinal + np.arange(count + 1) * int(every), freq=freq).start_time
 
 
 def kendall(series):
