@@ -1,0 +1,500 @@
+"""3B sahne: arazi, üzerine serilen harita, yükseltilen binalar, 3B yüzler ve nokta bulutu.
+
+`prepare` ağır hesabı arka planda yapar ve yalnızca dizi üretir; `Scene` bunları ekran kartına verir."""
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+import rasterio
+import shapely
+import vtkmodules.vtkRenderingFreeType  # noqa: F401 - VTK çizim eklentileri yüklenince kaydolur
+import vtkmodules.vtkRenderingOpenGL2  # noqa: F401
+from pyproj import CRS, Transformer
+from PySide6.QtGui import QColor, QImage, QPainter
+from rasterio.enums import Resampling
+from rasterio.transform import from_bounds
+from rasterio.vrt import WarpedVRT
+from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray, vtk_to_numpy
+from vtkmodules.vtkCommonCore import vtkOutputWindow, vtkPoints
+from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkImageData, vtkPolyData
+from vtkmodules.vtkRenderingCore import (vtkActor, vtkLight, vtkPolyDataMapper, vtkRenderer, vtkRenderWindow, vtkTexture,
+                                         vtkWindowToImageFilter, vtkWorldPointPicker)
+
+from . import cloud, core, render
+from .core import PaftaError
+
+HEIGHTS = ("yükseklik", "yukseklik", "height", "bina_yuks", "bina_yüks", "h", "building:levels", "kat", "kat_sayısı", "kat_sayisi", "kat_adedi")
+FLOORS = ("kat", "kat_sayısı", "kat_sayisi", "kat_adedi", "building:levels")
+MODES = {"Araziye ser": "drape", "Yükselt (bina)": "extrude", "Kendi Z değeriyle": "solid", "Gösterme": "off"}
+MAX_FACES = 3_000_000
+vtkOutputWindow.SetGlobalWarningDisplay(0)      # ekran bulunamadı gibi iletiler; hata olursa çizim boş kalır ve denetlenir
+
+
+@dataclass
+class Mesh:
+    """Yüzler (üçgen), çizgiler ya da noktalar; hepsi sahne başlangıcına göre metre."""
+    name: str
+    points: np.ndarray
+    faces: np.ndarray = None        # n × 3
+    lines: list = None              # her biri köşe numaraları
+    colors: np.ndarray = None       # köşe başına uint8 RGB
+    uv: np.ndarray = None
+    normals: np.ndarray = None
+    size: float = 3.0
+    opacity: float = 1.0
+
+
+@dataclass
+class Model:
+    crs: object
+    origin: tuple
+    extent: tuple                   # x0, y0, x1, y1 (sahne sisteminde)
+    ground: np.ndarray              # kuzeyden güneye satırlar, metre
+    texture: np.ndarray             # h × w × 3
+    meshes: list = field(default_factory=list)
+    errors: list = field(default_factory=list)
+    credit: str = ""
+
+    def height(self, x, y):
+        """Sahne sistemindeki noktalarda zemin yüksekliği."""
+        x0, y0, x1, y1 = self.extent
+        h, w = self.ground.shape
+        c, r = np.clip((np.asarray(x) - x0) / (x1 - x0) * (w - 1), 0, w - 1), np.clip((y1 - np.asarray(y)) / (y1 - y0) * (h - 1), 0, h - 1)
+        c0, r0 = np.minimum(c.astype(int), w - 2), np.minimum(r.astype(int), h - 2)
+        fc, fr, g = c - c0, r - r0, self.ground
+        return (g[r0, c0] * (1 - fr) * (1 - fc) + g[r0, c0 + 1] * (1 - fr) * fc + g[r0 + 1, c0] * fr * (1 - fc) + g[r0 + 1, c0 + 1] * fr * fc)
+
+
+def scene_crs(crs, extent):
+    """Sahne için metre birimli sistem. Coğrafi ve Web Mercator haritalarda uygun UTM dilimi seçilir."""
+    if crs is None:
+        raise PaftaError("3B sahne için haritanın koordinat sistemi tanımlı olmalı.")
+    crs = CRS(crs)
+    if crs.is_projected and abs(crs.axis_info[0].unit_conversion_factor - 1) < 1e-9 and crs.to_epsg() != 3857:
+        return crs
+    lon, lat = Transformer.from_crs(crs, 4326, always_xy=True).transform((extent[0] + extent[2]) / 2, (extent[1] + extent[3]) / 2)
+    if not np.isfinite([lon, lat]).all() or abs(lat) > 84:
+        raise PaftaError("Bu görünüm 3B sahne için uygun değil. Haritada daha küçük bir yere yakınlaş.")
+    return CRS.from_epsg((32600 if lat >= 0 else 32700) + min(60, int((lon + 180) // 6) + 1))
+
+
+def _terrain(dem, crs, extent, shape):
+    h, w = shape
+    with rasterio.open(dem.raster) as src:
+        if src.crs is None:
+            raise PaftaError(f"{dem.name} katmanının koordinat sistemi tanımlı olmalı.")
+        x0, y0, x1, y1 = extent     # hücre merkezleri tam kenara denk gelsin
+        px, py = (x1 - x0) / (w - 1), (y1 - y0) / (h - 1)
+        t = from_bounds(x0 - px / 2, y0 - py / 2, x1 + px / 2, y1 + py / 2, w, h)
+        with WarpedVRT(src, crs=crs.to_wkt(), transform=t, width=w, height=h, resampling=Resampling.bilinear, src_nodata=src.nodata,
+                       nodata=src.nodata if src.nodata is not None else -32768.0, dtype="float32") as v:
+            z = v.read(1, masked=True).astype("float64").filled(np.nan)
+    if not np.isfinite(z).any():
+        raise PaftaError(f"{dem.name} bu görünümü kapsamıyor. Haritada yükseklik verisinin olduğu yere git.")
+    return z
+
+
+def default_mode(layer):
+    """(gösterim, yükseklik alanı)"""
+    if layer.raster or layer.kind != "vector":
+        return "drape", None
+    if cloud.is_cloud(layer):
+        return "solid", None
+    g = layer.gdf
+    found = next((f for n in HEIGHTS for f in layer.fields if str(f).lower() == n and core.is_number(g[f])), None)
+    has_z = bool(shapely.has_z(g.geometry.values).any())
+    if layer.geometry_name() == "Alan" and found is not None and not has_z:
+        return "extrude", found
+    if has_z and len(g):
+        z = shapely.get_coordinates(g.geometry.values, include_z=True)[:, 2]
+        if np.nanmin(z) < np.nanmax(z) or np.nanmax(np.abs(z)) > 0:
+            return "solid", None
+    return "drape", None
+
+
+def _rgb(layer, n):
+    names = layer.feature_colors()
+    if names is None:
+        c = QColor(layer.color)
+        return np.tile(np.array([c.red(), c.green(), c.blue()], "uint8"), (n, 1))
+    table = {k: (QColor(k).red(), QColor(k).green(), QColor(k).blue()) for k in set(map(str, names))}
+    return np.array([table[str(k)] for k in names], "uint8")
+
+
+def _walls(ring, low, high, start):
+    """Halkanın düşey yüzleri: köşeler ve üçgenler."""
+    a, b = ring[:-1], ring[1:]
+    n = len(a)
+    p = np.concatenate([np.c_[a, np.full(n, low)], np.c_[b, np.full(n, low)], np.c_[b, np.full(n, high)], np.c_[a, np.full(n, high)]])
+    k = np.arange(n)
+    return p, np.concatenate([np.c_[k, k + n, k + 2 * n], np.c_[k, k + 2 * n, k + 3 * n]]) + start
+
+
+def extrude(model, layer, geo, colors, value, floors):
+    """Alanları zeminden yükseltir. Çatı, binanın oturduğu zeminin ortancasına göre düzdür."""
+    points, faces, paint, start = [], [], [], 0
+    for g, colour, v in zip(geo, colors, value):
+        if g is None or g.is_empty or not np.isfinite(v) or v <= 0:
+            continue
+        tall = v * (3.0 if floors else 1.0)
+        for part in shapely.get_parts(shapely.force_2d(g)):
+            if part.geom_type != "Polygon" or part.area <= 0:
+                continue
+            part = shapely.orient_polygons(shapely.make_valid(part)) if not part.is_valid else part
+            for poly in shapely.get_parts(part):
+                if poly.geom_type != "Polygon":
+                    continue
+                rings = [shapely.get_coordinates(r) for r in (poly.exterior, *poly.interiors)]
+                z = model.height(*rings[0].T)
+                low, high = float(z.min()) - 0.5, float(np.median(z)) + tall
+                caps = shapely.get_parts(shapely.constrained_delaunay_triangles(poly))
+                c = shapely.get_coordinates(caps).reshape(-1, 4, 2)[:, :3].reshape(-1, 2)
+                new = [(np.c_[c, np.full(len(c), high)], np.arange(len(c)).reshape(-1, 3) + start)]
+                start += len(c)
+                for r in rings:
+                    p, f = _walls(r, low, high, start)
+                    new.append((p, f))
+                    start += len(p)
+                for i, (p, f) in enumerate(new):
+                    points.append(p)
+                    faces.append(f)
+                    paint.append(np.tile((colour * (1.0 if i == 0 else 0.86)).astype("uint8"), (len(p), 1)))
+        if start > MAX_FACES:
+            raise PaftaError(f"{layer.name}: 3B için çok fazla ayrıntı var. Haritada daha küçük bir yere yakınlaş.")
+    return Mesh(layer.name, np.vstack(points), np.vstack(faces), colors=np.vstack(paint), opacity=layer.opacity) if points else None
+
+
+def _triangles(poly):
+    """3B düzlemsel bir alanı, en geniş göründüğü düzlemde üçgenler. Düşey duvarlarda da çalışır."""
+    c = shapely.get_coordinates(poly.exterior, include_z=True)
+    if len(c) == 4 and not len(poly.interiors):
+        return c[:3]
+    m = c.mean(0)
+    n = np.abs(np.cross(c[:-1] - m, c[1:] - m).sum(0))
+    drop = int(np.argmax(n))
+    keep = [i for i in range(3) if i != drop]
+    flat = shapely.Polygon(c[:, keep], [shapely.get_coordinates(r, include_z=True)[:, keep] for r in poly.interiors])
+    if not flat.is_valid or flat.area <= 0:
+        return np.empty((0, 3))
+    tri = shapely.get_coordinates(shapely.get_parts(shapely.constrained_delaunay_triangles(flat))).reshape(-1, 4, 2)[:, :3].reshape(-1, 2)
+    every = np.vstack([c, *[shapely.get_coordinates(r, include_z=True) for r in poly.interiors]])
+    order = np.lexsort(every[:, keep].T)        # üçgen köşeleri özgün köşelerdir; üçüncü ekseni oradan al
+    look = {tuple(every[i, keep]): every[i, drop] for i in order}
+    out = np.empty((len(tri), 3))
+    out[:, keep] = tri
+    out[:, drop] = [look[tuple(q)] for q in tri]
+    return out
+
+
+def solid(layer, geo, colors):
+    """Kendi Z değerleriyle: alanlar yüz, çizgiler çizgi, noktalar nokta olur."""
+    parts, own = shapely.get_parts(geo, return_index=True)
+    dim = shapely.get_dimensions(parts)
+    out = []
+    pick = np.flatnonzero(dim == 0)
+    if len(pick):
+        c = shapely.get_coordinates(parts[pick], include_z=True)
+        out.append(Mesh(layer.name, np.nan_to_num(c), colors=colors[own[pick]], size=max(1.5, layer.size / 1.5), opacity=layer.opacity))
+    pick = np.flatnonzero(dim == 1)
+    if len(pick):
+        c, k = shapely.get_coordinates(parts[pick], include_z=True, return_index=True)
+        cuts = np.flatnonzero(np.diff(k)) + 1
+        out.append(Mesh(layer.name, np.nan_to_num(c), lines=np.split(np.arange(len(c)), cuts), colors=colors[own[pick[k]]], size=max(2.0, layer.width * 1.5),
+                        opacity=layer.opacity))
+    pick = np.flatnonzero(dim == 2)
+    if len(pick):
+        count = shapely.get_num_coordinates(parts[pick])
+        easy = pick[(count == 4)]
+        tri = [shapely.get_coordinates(parts[easy], include_z=True).reshape(-1, 4, 3)[:, :3].reshape(-1, 3)] if len(easy) else []
+        who = [np.repeat(own[easy], 3)] if len(easy) else []
+        for i in pick[count != 4]:
+            t = _triangles(parts[i])
+            tri.append(t)
+            who.append(np.full(len(t), own[i]))
+        c, w = np.nan_to_num(np.vstack(tri)), np.concatenate(who)
+        if len(c) > 3 * MAX_FACES:
+            raise PaftaError(f"{layer.name}: 3B için çok fazla yüz var. Haritada daha küçük bir yere yakınlaş.")
+        if len(c):
+            out.append(Mesh(layer.name, c, np.arange(len(c)).reshape(-1, 3), colors=colors[w], opacity=layer.opacity))
+    return out
+
+
+def _cloud(layer, crs, extent, most=2_000_000):
+    s = cloud.sample(layer.path, most)
+    xyz = s["xyz"]
+    src = s["crs"] or layer.crs
+    if src is not None and CRS(src) != crs:
+        xyz[:, 0], xyz[:, 1] = Transformer.from_crs(src, crs, always_xy=True).transform(xyz[:, 0], xyz[:, 1])
+    ok = (xyz[:, 0] >= extent[0]) & (xyz[:, 0] <= extent[2]) & (xyz[:, 1] >= extent[1]) & (xyz[:, 1] <= extent[3])
+    if not ok.any():
+        return None
+    if layer.cat_field == "sınıf":
+        look = np.full((256, 3), 150, "uint8")
+        for v, c in layer.cats:
+            q = QColor(c)
+            look[int(float(v))] = q.red(), q.green(), q.blue()
+        paint = look[s["sınıf"][ok]]
+    elif s["renk"] is not None:
+        paint = s["renk"][ok]
+    else:
+        from . import symbology
+        z = xyz[ok, 2]
+        low, high = np.percentile(z, (1, 99))
+        paint = symbology.ramp_colors("Arazi", 256)[np.clip((z - low) / max(high - low, 1e-6) * 255, 0, 255).astype(int)]
+    return Mesh(layer.name, xyz[ok], colors=paint.astype("uint8"), size=2.0)
+
+
+def prepare(layers, crs, extent, dem=None, modes=None, detail=512, image=2048):
+    """`layers`: üstten alta. `modes`: {id(katman): (gösterim, yükseklik alanı ya da sabit değer)}"""
+    crs0, work = crs, scene_crs(crs, extent)
+    if CRS(crs0) != work:
+        extent = Transformer.from_crs(crs0, work, always_xy=True).transform_bounds(*extent)
+    x0, y0, x1, y1 = map(float, extent)
+    wide, tall = x1 - x0, y1 - y0
+    if not np.isfinite(extent).all() or min(wide, tall) <= 0:
+        raise PaftaError("Harita görünümü 3B sahne için uygun değil.")
+    if max(wide, tall) > 1_500_000:
+        raise PaftaError("Görünüm 3B sahne için çok geniş (1.500 km'den büyük). Haritada yakınlaş.")
+    w, h = (max(2, int(detail * min(1, wide / tall))), max(2, int(detail * min(1, tall / wide))))
+    ground = np.zeros((h, w)) if dem is None else _terrain(dem, work, extent, (h, w))
+    ground = np.where(np.isnan(ground), np.nanmin(ground), ground)
+    model = Model(work, ((x0 + x1) / 2, (y0 + y1) / 2, float(ground.min())), (x0, y0, x1, y1), ground, None)
+    flat, raised = [], []
+    for layer in [l for l in layers if l.visible and l.kind != "table"]:
+        mode, value = (modes or {}).get(id(layer)) or default_mode(layer)
+        if layer.raster or mode == "drape":
+            if not cloud.is_cloud(layer):
+                flat.append(layer)
+        elif mode != "off":
+            raised.append((mode != "solid", layer, mode, value))
+    # Önce kendi Z değeri olanlar: yükseklik rasteri yoksa zemin onların altına yerleşir, binalar sonra onun üzerine kurulur
+    for last, layer, mode, value in sorted(raised, key=lambda r: r[0]):
+        if last and dem is None and model.meshes and not model.ground.any():
+            _settle(model)
+        try:
+            if cloud.is_cloud(layer):
+                found = [_cloud(layer, work, extent)]
+            else:
+                g = layer.gdf
+                geo = (g.geometry.to_crs(work) if g.crs is not None else g.geometry).values
+                near = np.flatnonzero(shapely.intersects_xy(shapely.envelope(geo), 0, 0) | shapely.intersects(geo, shapely.box(*extent)))
+                if not len(near):
+                    continue
+                paint = _rgb(layer, len(g))[near]
+                if mode == "extrude":
+                    tall_ = np.full(len(near), float(value)) if isinstance(value, (int, float)) else \
+                        pd.to_numeric(g[value], errors="coerce").to_numpy("float64", na_value=np.nan)[near] if value else np.full(len(near), 6.0)
+                    found = [extrude(model, layer, geo[near], paint.astype(float), tall_, str(value).lower() in FLOORS)]
+                else:
+                    found = solid(layer, geo[near], paint)
+            model.meshes += [m for m in found if m is not None]
+        except PaftaError as exc:
+            model.errors.append(str(exc))
+    if dem is None and model.meshes and not model.ground.any():
+        _settle(model)
+    k = image / max(wide, tall)
+    img = QImage(max(2, int(wide * k)), max(2, int(tall * k)), QImage.Format_RGB888)
+    img.fill(QColor("#e4e7e2"))
+    p = QPainter(img)
+    try:
+        model.errors += render.draw_map(p, flat, work, extent, img.width(), img.height(), 1.5, selection=False)
+    finally:
+        p.end()
+    raw = np.frombuffer(img.constBits(), "uint8").reshape(img.height(), img.bytesPerLine())
+    model.texture = raw[:, :img.width() * 3].reshape(img.height(), img.width(), 3).copy()
+    model.credit = " | ".join(dict.fromkeys(l.attribution for l in layers if l.visible and l.attribution))
+    return model
+
+
+def _settle(model):
+    low = float(np.percentile(np.concatenate([m.points[:, 2] for m in model.meshes]), 1))
+    model.ground[:] = low
+    model.origin = (*model.origin[:2], low)
+
+
+def _ground_mesh(model):
+    h, w = model.ground.shape
+    x0, y0, x1, y1 = model.extent
+    u, v = np.meshgrid(np.linspace(0, 1, w), np.linspace(1, 0, h))
+    p = np.column_stack([(x0 + u * (x1 - x0)).ravel(), (y0 + v * (y1 - y0)).ravel(), model.ground.ravel()])
+    k = np.arange(h * w).reshape(h, w)
+    a, b, c, d = k[:-1, :-1].ravel(), k[1:, :-1].ravel(), k[1:, 1:].ravel(), k[:-1, 1:].ravel()
+    gy, gx = np.gradient(model.ground, (y1 - y0) / (h - 1), (x1 - x0) / (w - 1))
+    n = np.column_stack([-gx.ravel(), gy.ravel(), np.ones(h * w)])
+    return Mesh("Arazi", p, np.concatenate([np.c_[a, b, c], np.c_[a, c, d]]), uv=np.column_stack([u.ravel(), v.ravel()]),
+                normals=n / np.linalg.norm(n, axis=1, keepdims=True))
+
+
+def _cells(rows):
+    out = vtkCellArray()
+    if isinstance(rows, np.ndarray):
+        n, k = rows.shape
+        out.SetData(numpy_to_vtkIdTypeArray((np.arange(n + 1) * k).astype("int64"), deep=1), numpy_to_vtkIdTypeArray(rows.ravel().astype("int64"), deep=1))
+    else:
+        out.SetData(numpy_to_vtkIdTypeArray(np.r_[0, np.cumsum([len(r) for r in rows])].astype("int64"), deep=1),
+                    numpy_to_vtkIdTypeArray(np.concatenate(rows).astype("int64"), deep=1))
+    return out
+
+
+class Scene:
+    """Ekran dışında çizer; `image` sonucu verir. Kamera bir odak noktasının çevresinde döner."""
+
+    def __init__(self):
+        self.window, self.renderer = vtkRenderWindow(), vtkRenderer()
+        self.window.SetOffScreenRendering(1)
+        self.window.SetMultiSamples(4)
+        self.window.AddRenderer(self.renderer)
+        self.renderer.SetBackground(0.93, 0.95, 0.97)
+        self.renderer.SetBackground2(0.55, 0.70, 0.86)
+        self.renderer.GradientBackgroundOn()
+        self.renderer.SetAutomaticLightCreation(False)
+        self.light = vtkLight()
+        self.light.SetLightTypeToSceneLight()
+        self.renderer.AddLight(self.light)
+        self.model, self.actors, self.scale = None, {}, 1.0
+        self.focus, self.distance, self.turn, self.tilt = [0.0, 0.0, 0.0], 1000.0, 0.0, 40.0
+        self.sun(315, 45)
+
+    def close(self):
+        self.window.Finalize()
+
+    def load(self, model):
+        for a in self.actors.values():
+            self.renderer.RemoveActor(a)
+        self.model, self.actors = model, {}
+        for i, m in enumerate([_ground_mesh(model), *model.meshes]):
+            self.actors[i, m.name] = self._actor(m, model.texture if i == 0 else None)
+        for a in self.actors.values():
+            self.renderer.AddActor(a)
+        self.exaggerate(self.scale)
+
+    def _actor(self, m, texture=None):
+        data, pts = vtkPolyData(), vtkPoints()
+        pts.SetData(numpy_to_vtk((m.points - self.model.origin).astype("float32"), deep=1))
+        data.SetPoints(pts)
+        if m.faces is not None:
+            data.SetPolys(_cells(m.faces))
+        elif m.lines is not None:
+            data.SetLines(_cells(m.lines))
+        else:
+            data.SetVerts(_cells(np.arange(len(m.points)).reshape(-1, 1)))
+        if m.colors is not None:
+            data.GetPointData().SetScalars(numpy_to_vtk(m.colors, deep=1))
+        if m.normals is not None:
+            data.GetPointData().SetNormals(numpy_to_vtk(m.normals.astype("float32"), deep=1))
+        actor, mapper = vtkActor(), vtkPolyDataMapper()
+        mapper.SetInputData(data)
+        actor.SetMapper(mapper)
+        look = actor.GetProperty()
+        look.SetOpacity(m.opacity)
+        look.SetAmbient(0.35)
+        look.SetDiffuse(0.75)
+        if m.faces is None:
+            look.SetPointSize(m.size)
+            look.SetLineWidth(m.size)
+            look.LightingOff()
+        elif m.normals is None:
+            look.SetInterpolationToFlat()
+        if texture is not None:
+            data.GetPointData().SetTCoords(numpy_to_vtk(m.uv.astype("float32"), deep=1))
+            img = vtkImageData()
+            h, w = texture.shape[:2]
+            img.SetDimensions(w, h, 1)
+            img.GetPointData().SetScalars(numpy_to_vtk(texture[::-1].reshape(-1, 3), deep=1))
+            t = vtkTexture()
+            t.SetInputData(img)
+            t.InterpolateOn()
+            t.MipmapOn()
+            t.EdgeClampOn()
+            actor.SetTexture(t)
+        return actor
+
+    # --- görünüm
+    def exaggerate(self, k):
+        self.scale = float(k)
+        for a in self.actors.values():
+            a.SetScale(1, 1, self.scale)
+
+    def sun(self, way, up):
+        a, b = np.radians(way), np.radians(up)
+        self.light.SetPosition(np.cos(b) * np.sin(a), np.cos(b) * np.cos(a), np.sin(b))
+        self.light.SetFocalPoint(0, 0, 0)
+
+    def reset(self):
+        x0, y0, x1, y1 = self.model.extent
+        g = self.model.ground
+        self.focus = [0.0, 0.0, float(np.median(g) - self.model.origin[2])]
+        self.distance, self.turn, self.tilt = 2.0 * max(x1 - x0, y1 - y0), 0.0, 40.0
+
+    def eye(self):
+        a, b = np.radians(self.turn), np.radians(self.tilt)
+        f = np.array(self.focus) * [1, 1, self.scale]
+        return f, f + self.distance * np.array([-np.sin(a) * np.cos(b), -np.cos(a) * np.cos(b), np.sin(b)])
+
+    def rotate(self, dx, dy):
+        self.turn, self.tilt = (self.turn + dx) % 360, float(np.clip(self.tilt + dy, 2, 89.5))
+
+    def pan(self, dx, dy, height):
+        """Ekranda piksel kadar kaydırır; odak zeminde kalır."""
+        k = 2 * self.distance * np.tan(np.radians(15)) / max(height, 1)
+        a = np.radians(self.turn)
+        fwd = dy * k / max(np.sin(np.radians(self.tilt)), 0.15)
+        self.focus[0] += -dx * k * np.cos(a) + fwd * np.sin(a)
+        self.focus[1] += dx * k * np.sin(a) + fwd * np.cos(a)
+        x0, y0, x1, y1 = self.model.extent
+        self.focus[0], self.focus[1] = np.clip(self.focus[0], -(x1 - x0) / 2, (x1 - x0) / 2), np.clip(self.focus[1], -(y1 - y0) / 2, (y1 - y0) / 2)
+        self.focus[2] = float(self.model.height(self.focus[0] + self.model.origin[0], self.focus[1] + self.model.origin[1]) - self.model.origin[2])
+
+    def zoom(self, k):
+        x0, y0, x1, y1 = self.model.extent
+        self.distance = float(np.clip(self.distance * k, 2, 8 * max(x1 - x0, y1 - y0)))
+
+    def _camera(self):
+        focus, eye = self.eye()
+        if self.model is not None:      # göz arazinin altına girmesin
+            o = self.model.origin
+            low = (float(self.model.height(eye[0] + o[0], eye[1] + o[1])) - o[2]) * self.scale + 0.01 * self.distance
+            eye[2] = max(eye[2], low)
+        c = self.renderer.GetActiveCamera()
+        c.SetViewAngle(30)
+        c.SetPosition(*eye)
+        c.SetFocalPoint(*focus)
+        c.SetViewUp(0, 0, 1)
+        self.renderer.ResetCameraClippingRange()
+
+    def image(self, w, h):
+        """h × w × 3 uint8, üstten alta."""
+        self.window.SetSize(int(w), int(h))
+        self._camera()
+        self.window.Render()
+        grab = vtkWindowToImageFilter()
+        grab.SetInput(self.window)
+        grab.SetInputBufferTypeToRGB()
+        grab.ReadFrontBufferOff()
+        grab.ShouldRerenderOff()
+        grab.Update()
+        out = grab.GetOutput()
+        cols, rows, _ = out.GetDimensions()
+        return np.ascontiguousarray(vtk_to_numpy(out.GetPointData().GetScalars()).reshape(rows, cols, -1)[::-1, :, :3])
+
+    def pick(self, x, y, h):
+        """Ekrandaki noktanın sahne sistemindeki x, y, z değeri; gökyüzünde None."""
+        z = self.renderer.GetZ(int(x), int(h - 1 - y))
+        if z >= 1:
+            return None
+        p = vtkWorldPointPicker()
+        p.Pick(int(x), int(h - 1 - y), 0, self.renderer)
+        q = p.GetPickPosition()
+        o = self.model.origin
+        return q[0] + o[0], q[1] + o[1], q[2] / self.scale + o[2]
+
+    def export(self, path):
+        """glTF: Blender, tarayıcı ve diğer 3B programlarda açılır."""
+        from vtkmodules.vtkIOExport import vtkGLTFExporter
+        self._camera()
+        self.window.Render()
+        e = vtkGLTFExporter()
+        e.SetRenderWindow(self.window)
+        e.SetFileName(str(path))
+        e.InlineDataOn()
+        e.Write()
