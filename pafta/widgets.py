@@ -611,6 +611,8 @@ class FormDialog(QDialog):
                 w = QDoubleSpinBox(decimals=3, minimum=-1e9, maximum=1e9, value=arg)
             elif kind == "check":
                 w = QCheckBox(checked=arg)
+            elif kind == "password":
+                w = QLineEdit(echoMode=QLineEdit.Password)
             elif kind == "color":
                 w = ColorButton(arg)
             elif kind == "lines":

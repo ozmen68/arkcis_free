@@ -5,14 +5,14 @@ from pathlib import Path
 import numpy as np
 import pyogrio
 import shapely
-from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, QSettings, QSize, Qt, QThreadPool, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QFileDialog, QInputDialog, QLabel,
                                QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressDialog,
                                QTextBrowser)
 from html import escape
 
-from . import __version__, core, edit, gdb, online, render, topology
+from . import __version__, core, edit, gdb, online, postgis, render, topology
 from . import layout as lay
 from .layoutui import LayoutWindow
 from .widgets import AttributeTable, DomainDialog, FormDialog, MapCanvas, StyleDialog, TopologyDialog
@@ -163,6 +163,14 @@ class MainWindow(QMainWindow):
         act(m, "Dışa aktar…", self.export_layer)
         act(m, "Değişiklikleri kaynağa kaydet…", self.save_source)
         act(m, "Kaldır", self.remove_layer)
+
+        m = self.menuBar().addMenu("PostGIS")
+        act(m, "Bağlan ve tablo ekle…", self.add_postgis)
+        act(m, "Katmanı PostGIS'e yükle…", self.upload_postgis)
+        m.addSeparator()
+        act(m, "Değişiklikleri veritabanına kaydet…", self.save_source)
+        act(m, "Veritabanından yenile", self.refresh_postgis)
+        act(m, "Sürümler…", self.edit_versions)
 
         m = self.menuBar().addMenu("Düzenle")
         undo = act(m, "Geri al", lambda: self._history("undo"), "Ctrl+Z")
@@ -498,6 +506,8 @@ class MainWindow(QMainWindow):
         layer = self.need()
         if layer is None:
             return
+        if layer.source is not None:
+            return self.save_postgis(layer)
         if not self._try(edit.check_saveable, layer)[0]:
             return
         if not self.confirm(
@@ -508,6 +518,164 @@ class MainWindow(QMainWindow):
             return
         self.run("Kaynağa kaydediliyor…", lambda: edit.save_to_source(layer, self.layers), lambda backup: (
             self.sync(), self.message.setText(f"Kaydedildi. Yedek: {backup.name}")))
+
+    # --- PostGIS
+    def ask_server(self, server=None):
+        """Bağlantı bilgilerini sorar. Parola yalnızca program açıkken bellekte tutulur."""
+        saved = QSettings("Pafta", "Pafta")
+        last = server or postgis.Server(saved.value("pg/host", "localhost"), int(saved.value("pg/port", 5432)),
+                                        saved.value("pg/database", ""), saved.value("pg/user", ""),
+                                        saved.value("pg/sslmode", "prefer"))
+        modes = [("Varsa şifreli", "prefer"), ("Yalnızca şifreli", "require"),
+                 ("Şifreli ve sertifika doğrulamalı", "verify-full"), ("Şifresiz", "disable")]
+        dlg = FormDialog(self, "PostGIS bağlantısı", [
+            ("host", "Sunucu", "text", last.host), ("port", "Kapı", "text", last.port),
+            ("database", "Veritabanı", "text", last.database), ("user", "Kullanıcı", "text", last.user),
+            ("password", "Parola", "password", ""),
+            ("sslmode", "Bağlantı", "choice", sorted(modes, key=lambda x: x[1] != last.sslmode))],
+            note="Parola kaydedilmez; program her açıldığında yeniden sorulur.", ok="Bağlan")
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        v = dlg.values()
+        if not v["port"].strip().isdigit():
+            self.error("Kapı bir sayı olmalı. PostgreSQL için genellikle 5432.")
+            return None
+        s = postgis.Server(v["host"].strip(), int(v["port"]), v["database"].strip(), v["user"].strip(), v["sslmode"])
+        postgis.PASSWORDS[s] = v["password"]
+        for k in ("host", "port", "database", "user", "sslmode"):
+            saved.setValue(f"pg/{k}", getattr(s, k))
+        return s
+
+    def add_postgis(self):
+        server = self.ask_server()
+        if server is None:
+            return
+
+        def pick(result):
+            tables, versions = result
+            if not tables:
+                return self.error("Bu veritabanında okuyabildiğin mekânsal tablo yok.")
+            dlg = FormDialog(self, "PostGIS tablosu", [
+                ("table", "Tablo", "choice", [(f"{s}.{t} ({k.title()})", (s, t, g)) for s, t, g, k in tables]),
+                ("version", "Sürüm", "choice", [("Ana tablo", "")] + [(v[0], v[0]) for v in versions])], ok="Ekle")
+            if dlg.exec() == QDialog.Accepted:
+                v = dlg.values()
+                self.run("Tablo okunuyor…", lambda: postgis.open_layer(server, *v["table"], version=v["version"]),
+                         lambda layer: self.add_layers([layer]))
+            return None
+        self.run("Veritabanı sorgulanıyor…", lambda: (postgis.tables(server), postgis.versions(server)), pick)
+
+    def save_postgis(self, layer, resolve=None):
+        ok, todo = self._try(postgis.changes, layer)
+        if not ok:
+            return
+        if not todo:
+            layer.dirty = False
+            self.message.setText("Kaydedilecek değişiklik yok")
+            return
+        where = f"“{layer.source.version}” sürümüne" if layer.source.version else "ana tabloya"
+        if resolve is None and not self.confirm(f"{len(todo)} değişiklik {where} yazılsın mı?\n{layer.source.server}\n\n"
+                                                "Veritabanına yazılan değişiklik diğer kullanıcılara hemen görünür."):
+            return
+
+        def work():
+            try:
+                return postgis.save(layer, resolve)
+            except postgis.Conflict as exc:
+                return exc
+
+        def show(result):
+            if isinstance(result, postgis.Conflict):
+                choice = self.ask_conflict(str(result), bool(layer.source.version))
+                if choice:
+                    self.save_postgis(layer, choice)
+                return
+            self.history.drop(layer)
+            self.sync(self.layers.index(layer))
+            self.message.setText(f"{result[0]} değişiklik kaydedildi" + (f", {result[1]} kayıtta diğer kullanıcınınki korundu" if result[1] else ""))
+        self.run("Veritabanına kaydediliyor…", work, show)
+
+    def ask_conflict(self, text, only_info=False):
+        """Çakışmada seçim: "mine", "theirs" ya da None."""
+        if only_info:
+            self.error(text + "\n\nHiçbir şey yazılmadı. Katmanı yenileyip değişikliğini yeniden yap.")
+            return None
+        box = QMessageBox(QMessageBox.Warning, "Pafta", text + "\n\nHiçbir şey yazılmadı. Bu kayıtlarda hangisi geçerli olsun?", parent=self)
+        theirs = box.addButton("Diğer kullanıcınınki", QMessageBox.AcceptRole)
+        mine = box.addButton("Benimki", QMessageBox.DestructiveRole)
+        box.addButton("Vazgeç", QMessageBox.RejectRole)
+        box.exec()
+        return {theirs: "theirs", mine: "mine"}.get(box.clickedButton())
+
+    def refresh_postgis(self):
+        layer = self.need()
+        if layer is None:
+            return
+        if layer.source is None:
+            return self.error("Seçili katman PostGIS'ten açılmamış.")
+        if layer.dirty and not self.confirm("Kaydedilmemiş değişikliklerin silinecek. Yine de yenilensin mi?"):
+            return None
+        self.run("Veritabanından okunuyor…", lambda: postgis.refresh(layer), lambda _r: (
+            self.history.drop(layer), self.sync(self.layers.index(layer)), self.message.setText(f"{layer.name} yenilendi")))
+        return None
+
+    def upload_postgis(self):
+        layer = self.need()
+        if layer is None:
+            return
+        server = self.ask_server()
+        if server is None:
+            return
+        dlg = FormDialog(self, "PostGIS'e yükle", [("schema", "Şema", "text", "public"), ("table", "Yeni tablo adı", "text", layer.name)], ok="Yükle")
+        if dlg.exec() == QDialog.Accepted:
+            v = dlg.values()
+            self.run("Tablo yükleniyor…", lambda: postgis.upload(server, layer, v["schema"].strip(), v["table"]),
+                     lambda new: self.add_layers([new]))
+
+    def edit_versions(self):
+        layer = self.current()
+        server = layer.source.server if layer is not None and layer.source else self.ask_server()
+        if server is not None:
+            self.run("Sürümler okunuyor…", lambda: postgis.versions(server), lambda found: self._versions(server, found))
+
+    def _versions(self, server, found):
+        rows = "\n".join(f"• {n}: {c} bekleyen değişiklik ({who})" + (f". {d}" if d else "") for n, d, who, c in found)
+        dlg = FormDialog(self, "Sürümler", [
+            ("what", "İşlem", "choice", [("Yeni sürüm oluştur", ("new", ""))]
+             + [(f"Ana tabloya aktar: {f[0]}", ("post", f[0])) for f in found]
+             + [(f"Sil: {f[0]}", ("delete", f[0])) for f in found]),
+            ("name", "Yeni sürümün adı", "text", ""), ("text", "Açıklama", "text", "")],
+            note=(rows or "Henüz sürüm yok.") + "\n\nSürümdeki düzenlemeler aktarılana kadar ana tabloyu etkilemez.", ok="Uygula")
+        if dlg.exec() != QDialog.Accepted:
+            return
+        v = dlg.values()
+        what, name = v["what"]
+        if what == "new":
+            self.run("Sürüm oluşturuluyor…", lambda: postgis.create_version(server, v["name"], v["text"]),
+                     lambda _r: self.message.setText(f"“{v['name'].strip()}” sürümü hazır. Tablo eklerken seçebilirsin"))
+        elif what == "delete":
+            count = next(f[3] for f in found if f[0] == name)
+            if self.confirm(f"“{name}” sürümü ve içindeki {count} bekleyen değişiklik kalıcı olarak silinsin mi?"):
+                self.run("Sürüm siliniyor…", lambda: postgis.delete_version(server, name),
+                         lambda _r: self.message.setText(f"“{name}” sürümü silindi"))
+        elif self.confirm(f"“{name}” sürümündeki değişiklikler ana tablolara aktarılsın mı? Diğer kullanıcılara hemen görünür."):
+            self.post_version(server, name)
+
+    def post_version(self, server, name, resolve=None):
+        def work():
+            try:
+                return postgis.post_version(server, name, resolve)
+            except postgis.Conflict as exc:
+                return exc
+
+        def show(result):
+            if isinstance(result, postgis.Conflict):
+                choice = self.ask_conflict(str(result))
+                if choice:
+                    self.post_version(server, name, choice)
+                return
+            self.message.setText(f"{result[0]} değişiklik ana tablolara aktarıldı. Açık katmanları yenile")
+        self.run("Sürüm aktarılıyor…", work, show)
 
     # --- topoloji
     def check_topology(self):
@@ -723,7 +891,7 @@ class MainWindow(QMainWindow):
             item.setFlags((item.flags() | Qt.ItemIsUserCheckable) & ~Qt.ItemIsDropEnabled)
             item.setCheckState(Qt.Checked if layer.visible else Qt.Unchecked)
             item.setData(Qt.UserRole, id(layer))
-            where = layer.path or ("Çevrimiçi" if layer.online else "Bellekte; projeyle birlikte kaydedilir")
+            where = str(layer.source.server) if layer.source else layer.path or ("Çevrimiçi" if layer.online else "Bellekte; projeyle birlikte kaydedilir")
             item.setToolTip(f"{layer.geometry_name()}\n{core.crs_label(layer.crs)}\n{where}")
             self.list.addItem(item)
         self.list.setIconSize(QSize(18, 18))
@@ -1275,6 +1443,9 @@ class MainWindow(QMainWindow):
             path, _ = QFileDialog.getOpenFileName(self, "Proje aç", "", "Pafta projesi (*.pafta)")
         if not path:
             return
+        for server in core.project_servers(path):
+            if server not in postgis.PASSWORDS:
+                self.ask_server(server)
 
         def show(result):
             self._close_layouts()
@@ -1369,6 +1540,8 @@ def self_test():
         page["series"] = {"layer": layer.name, "field": "ad", "margin": 10}
         assert lay.export(page, str(tmp / "s.pdf"), win.layers, win.crs) == []
         assert (tmp / "s.pdf").stat().st_size > 5000
+        import psycopg
+        assert psycopg.pq.__impl__ == "binary"
         win.canvas.stop()
 
 

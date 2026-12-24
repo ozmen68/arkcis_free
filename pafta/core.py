@@ -76,6 +76,7 @@ class Layer:
         self.stretch = None
         self.history = None
         self.stamp = None  # kaynağın açıldığı andaki hali
+        self.source = None  # postgis.Source
         self.rules = None  # gdb.Rules: değer listeleri ve alt türler
         self.fids = None   # veritabanındaki kayıt numaraları; yeni nesnede -1
         self.geom_type = geom_type  # boş katmanda da türü bilmek için: Point, LineString, Polygon
@@ -664,6 +665,9 @@ def save_project(path, layers, crs, extent, layouts=()):
         if layer.online:
             items.append({**item, "online": layer.raster})
             continue
+        if layer.source is not None and id(layer) not in stored:
+            items.append({**item, "postgis": layer.source.spec()})  # parola yazılmaz
+            continue
         source = data_path if id(layer) in stored else Path(layer.path)
         try:
             item["path"] = os.path.relpath(source, path.parent)
@@ -679,6 +683,16 @@ def save_project(path, layers, crs, extent, layouts=()):
     os.replace(tmp, path)
 
 
+def project_servers(path):
+    """Projedeki PostGIS bağlantıları; parolaları sormak için."""
+    from . import postgis
+    try:
+        items = json.loads(Path(path).read_text(encoding="utf-8"))["layers"]
+        return list(dict.fromkeys(postgis.server_of(i["postgis"]) for i in items if i.get("postgis")))
+    except (ValueError, KeyError, TypeError, OSError):  # bozuk dosyayı load_project açıklar
+        return []
+
+
 def load_project(path):
     """(katmanlar, crs, görünüm, açılamayanlar, sayfa düzenleri)"""
     path = Path(path)
@@ -691,6 +705,16 @@ def load_project(path):
     for item in items:
         if item.get("online"):
             layer = Layer(item["name"], raster=item["online"], online=True)
+            _apply_style(layer, item)
+            layers.append(layer)
+            continue
+        if item.get("postgis"):
+            from . import postgis
+            try:
+                layer = postgis.from_spec(item["postgis"])
+            except PaftaError as exc:
+                missing.append(f"{item['name']}: {exc}")
+                continue
             _apply_style(layer, item)
             layers.append(layer)
             continue

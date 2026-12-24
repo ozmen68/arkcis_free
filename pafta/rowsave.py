@@ -90,12 +90,12 @@ def difference(base, layer, verify=False, skip=()):
         p.added = p.deleted = np.empty(0, int)
     else:
         where = pd.Index(base.fids).get_indexer(layer.fids)
-        if ((where < 0) & (layer.fids >= 0)).any():
+        if ((where < 0) & (layer.fids != -1)).any():
             raise PaftaError("Kayıt numaraları kaynakla eşleşmiyor." + ADVICE)
         right = np.flatnonzero(where >= 0)
         left = where[right]
-        p.added = np.flatnonzero(layer.fids < 0)
-        p.deleted = np.setdiff1d(base.fids, layer.fids[layer.fids >= 0])
+        p.added = np.flatnonzero(layer.fids == -1)
+        p.deleted = np.setdiff1d(base.fids, layer.fids[layer.fids != -1])
     for c in layer.fields:
         if str(c).lower() in ignore:
             continue
