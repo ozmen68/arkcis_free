@@ -3,7 +3,7 @@ import geopandas as gpd
 import numpy as np
 
 from . import aviation, indoor, linear, maritime, network, topo
-from .core import Layer, PaftaError
+from .core import PALETTE, Layer, PaftaError
 
 
 def _table(name, data):
@@ -155,7 +155,7 @@ def _depths(v):
     g = maritime.areas(v["r"], v["breaks"], v["up"])
     out = Layer("Derinlik alanları", g)
     blue = ("#cfe8f7", "#a8d3ee", "#7fbbe2", "#559fd1", "#3480b8", "#1f6196", "#134570", "#0b2d4c")
-    out.cat_field, out.opacity, out.width = "aralık", 0.9, 0.3
+    out.cat_field, out.fill, out.width = "aralık", 1.0, 0.3
     out.cats = [[k, blue[min(round(i * 7 / max(len(g) - 1, 1)), 7)]] for i, k in enumerate(g["aralık"])]
     return out
 
@@ -190,6 +190,7 @@ def _indoor(v):
                                       network.labels(stops, v["sname"]), v["speed"], v["snap"], v["kind"])
     out = Layer(f"Bina içi rota ({total / 60:.1f} dk)".replace(".", ","), legs)
     out.cat_field, out.width = "kat", 4.0
+    out.cats = [[k, PALETTE[(i + 1) % len(PALETTE)]] for i, k in enumerate(dict.fromkeys(legs["kat"]))]
     return [_table("Bina içi yol tarifi", guide), out]
 
 
