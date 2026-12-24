@@ -1,0 +1,801 @@
+"""Ana pencere."""
+import sys
+from pathlib import Path
+
+import numpy as np
+import shapely
+from PySide6.QtCore import QMarginsF, QObject, QRunnable, QSize, Qt, QThreadPool, Signal
+from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QImage, QKeySequence, QPageLayout, QPageSize, QPainter, QPdfWriter, QPixmap
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QFileDialog, QInputDialog, QLabel,
+                               QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressDialog,
+                               QTextBrowser)
+from html import escape
+
+from . import __version__, core, render
+from .widgets import AttributeTable, FormDialog, MapCanvas, StyleDialog
+
+STYLE = """
+QMainWindow, QDialog { background: #f4f6f8; }
+QToolBar { background: #ffffff; border: 0; border-bottom: 1px solid #d5dbe2; spacing: 2px; padding: 4px; }
+QToolButton { padding: 6px 10px; border-radius: 4px; color: #1c2430; }
+QToolButton:hover { background: #e6edf3; }
+QToolButton:checked { background: #14566b; color: #ffffff; }
+QDockWidget::title { background: #e6edf3; padding: 6px 8px; }
+QListWidget, QTableView, QTextBrowser { background: #ffffff; color: #1c2430; border: 1px solid #d5dbe2; }
+QTableView { alternate-background-color: #f6f8fa; selection-background-color: #bfe9f2; selection-color: #1c2430; }
+QListWidget::item { padding: 5px 2px; }
+QListWidget::item:selected { background: #d3e6ec; color: #1c2430; }
+"""
+
+
+class _Signals(QObject):
+    done = Signal(object, object)
+
+
+class _Job(QRunnable):
+    def __init__(self, fn):
+        super().__init__()
+        self.fn, self.signals = fn, _Signals()
+        self.setAutoDelete(False)
+
+    def run(self):
+        try:
+            result, error = self.fn(), None
+        except core.PaftaError as exc:
+            result, error = None, str(exc)
+        except Exception as exc:
+            result, error = None, f"Beklenmeyen hata: {type(exc).__name__}: {exc}"
+        self.signals.done.emit(result, error)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.layers, self.crs = [], None
+        self.project_path, self.modified, self._job = None, False, None
+        self.resize(1320, 820)
+        self.setAcceptDrops(True)
+        self.setStyleSheet(STYLE)
+        self.canvas = MapCanvas()
+        self.setCentralWidget(self.canvas)
+        self._docks()
+        self._status()
+        self._actions()
+        self.canvas.picked.connect(self.select_box)
+        self.canvas.identified.connect(self.identify)
+        self.canvas.measured.connect(self.message.setText)
+        self.canvas.failed.connect(lambda t: self.message.setText(f"Çizim hatası: {t}"))
+        self.canvas.viewChanged.connect(self._show_scale)
+        self.sync()
+
+    # --- kurulum
+    def _docks(self):
+        self.list = QListWidget()
+        self.list.setDragDropMode(QListWidget.InternalMove)
+        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._layer_menu)
+        self.list.currentRowChanged.connect(self._current_changed)
+        self.list.itemChanged.connect(self._item_changed)
+        self.list.itemDoubleClicked.connect(lambda _: self.edit_style())
+        self.list.model().rowsMoved.connect(self._reordered)
+        self.table = AttributeTable()
+        self.table.selectionEdited.connect(self._selection_changed)
+        self.table.edited.connect(self._touch_refresh)
+        self.table.problem.connect(self.error)
+        self.info = QTextBrowser()
+        self.docks = {}
+        for title, widget, area in (("Katmanlar", self.list, Qt.LeftDockWidgetArea),
+                                    ("Öznitelik tablosu", self.table, Qt.BottomDockWidgetArea),
+                                    ("Nesne bilgisi", self.info, Qt.RightDockWidgetArea)):
+            dock = QDockWidget(title, self)
+            dock.setObjectName(title)
+            dock.setWidget(widget)
+            self.addDockWidget(area, dock)
+            self.docks[title] = dock
+        self.docks["Öznitelik tablosu"].hide()
+        self.docks["Nesne bilgisi"].hide()
+        self.resizeDocks([self.docks["Katmanlar"]], [260], Qt.Horizontal)
+
+    def _status(self):
+        self.message, self.coord = QLabel(), QLabel()
+        self.scale = QComboBox(editable=True, minimumWidth=120)
+        self.scale.addItems([f"1:{n:,}".replace(",", ".") for n in (500, 1000, 5000, 10000, 25000, 100000, 250000, 1000000)])
+        self.scale.activated.connect(self._scale_entered)
+        self.scale.lineEdit().returnPressed.connect(self._scale_entered)
+        self.crs_label = QLabel()
+        bar = self.statusBar()
+        bar.addWidget(self.message, 1)
+        for w in (self.coord, self.scale, self.crs_label):
+            bar.addPermanentWidget(w)
+        self.canvas.moved.connect(self._show_coord)
+
+    def _actions(self):
+        def act(menu, text, fn, key=None):
+            a = QAction(text, self)
+            a.triggered.connect(lambda *_: fn())
+            if key:
+                a.setShortcut(QKeySequence(key))
+            menu.addAction(a)
+            return a
+
+        m = self.menuBar().addMenu("Dosya")
+        new = act(m, "Yeni proje", self.new_project, "Ctrl+N")
+        opn = act(m, "Proje aç…", self.open_project, "Ctrl+O")
+        sav = act(m, "Projeyi kaydet", self.save_project, "Ctrl+S")
+        act(m, "Projeyi farklı kaydet…", lambda: self.save_project(True), "Ctrl+Shift+S")
+        m.addSeparator()
+        add = act(m, "Veri aç…", self.choose_files, "Ctrl+D")
+        gdb = act(m, "Dosya veritabanı (.gdb) aç…", self.choose_gdb, "Ctrl+G")
+        m.addSeparator()
+        out = act(m, "Harita çıktısı al…", self.export_map, "Ctrl+P")
+        m.addSeparator()
+        act(m, "Çıkış", self.close)
+
+        m = self.menuBar().addMenu("Katman")
+        act(m, "Katmana yakınlaş", self.zoom_layer)
+        act(m, "Görünüm…", self.edit_style)
+        tab = act(m, "Öznitelik tablosu", lambda: self.docks["Öznitelik tablosu"].setVisible(
+            not self.docks["Öznitelik tablosu"].isVisible()), "F6")
+        act(m, "Koordinat sistemini tanımla…", self.define_crs)
+        act(m, "Dışa aktar…", self.export_layer)
+        act(m, "Kaldır", self.remove_layer)
+
+        m = self.menuBar().addMenu("Seçim")
+        act(m, "Özniteliğe göre seç…", self.select_attribute, "Ctrl+F")
+        act(m, "Konuma göre seç…", self.select_location)
+        act(m, "Seçimi ters çevir", lambda: self._set_selection(lambda l: ~l.selected))
+        act(m, "Seçime yakınlaş", self.zoom_selection)
+        act(m, "Seçimi temizle", self.clear_selection, "Ctrl+Shift+A")
+
+        m = self.menuBar().addMenu("Analiz")
+        for key, (title, *_rest) in TOOLS.items():
+            act(m, title + "…", lambda k=key: self.run_tool(k))
+
+        m = self.menuBar().addMenu("Harita")
+        act(m, "Harita koordinat sistemi…", self.choose_map_crs)
+        full = act(m, "Tümünü göster", self.zoom_all, "Ctrl+0")
+        m = self.menuBar().addMenu("Yardım")
+        act(m, "Pafta hakkında", lambda: QMessageBox.about(self, "Pafta", (
+            f"Pafta {__version__}\nBağımsız masaüstü CBS uygulaması.\n\n"
+            "Açık kaynak bileşenler: Qt (PySide6), GDAL, PROJ, GEOS, GeoPandas.")))
+
+        bar = self.addToolBar("Ana araçlar")
+        bar.setObjectName("bar")
+        bar.setMovable(False)
+        for a, text in ((add, "Veri aç"), (gdb, ".gdb aç"), (sav, "Kaydet")):
+            a.setIconText(text)
+            bar.addAction(a)
+        bar.addSeparator()
+        group = QActionGroup(self)
+        self.modes = {}
+        for mode, text, tip in (("pan", "Kaydır", "Haritayı sürükle"), ("zoom", "Yakınlaş", "Tıkla ya da kutu çiz"),
+                                ("select", "Seç", "Tıkla ya da kutu çiz. Shift ekler, Ctrl çıkarır"),
+                                ("identify", "Bilgi", "Bir nesneye tıkla"),
+                                ("measure", "Uzunluk", "Tıklayarak ölç, çift tıklayarak bitir"),
+                                ("area", "Alan", "Tıklayarak ölç, çift tıklayarak bitir")):
+            a = QAction(text, self, checkable=True)
+            a.setToolTip(tip)
+            a.triggered.connect(lambda _, x=mode, t=tip: (self.canvas.set_mode(x), self.message.setText(t)))
+            group.addAction(a)
+            bar.addAction(a)
+            self.modes[mode] = a
+        self.modes["pan"].setChecked(True)
+        bar.addSeparator()
+        for a, text in ((full, "Tümünü göster"), (tab, "Tablo"), (out, "Çıktı al")):
+            a.setIconText(text)
+            bar.addAction(a)
+
+    # --- yardımcılar
+    def error(self, text):
+        QMessageBox.warning(self, "Pafta", text)
+
+    def current(self):
+        i = self.list.currentRow()
+        return self.layers[i] if 0 <= i < len(self.layers) else None
+
+    def need(self, vector=True):
+        layer = self.current()
+        if layer is None:
+            self.error("Önce Katmanlar listesinden bir katman seç.")
+        elif vector and layer.gdf is None:
+            self.error("Bu işlem raster katmanda çalışmaz.")
+        else:
+            return layer
+        return None
+
+    def touch(self):
+        self.modified = True
+        self._title()
+
+    def _touch_refresh(self):
+        self.touch()
+        self.canvas.refresh()
+
+    def _title(self):
+        name = Path(self.project_path).stem if self.project_path else "Adsız proje"
+        self.setWindowTitle(f"{'*' if self.modified else ''}{name} - Pafta")
+
+    def run(self, text, fn, then):
+        """Uzun işi arka planda çalıştırır; bitince `then(sonuç)` çağrılır."""
+        if self._job:
+            self.error("Başka bir işlem sürüyor. Bitmesini bekle.")
+            return
+        dlg = QProgressDialog(text, "", 0, 0, self)
+        dlg.setCancelButton(None)
+        dlg.setWindowTitle("Pafta")
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(400)
+        dlg.setWindowFlag(Qt.WindowCloseButtonHint, False)
+        self._job = _Job(fn)
+
+        def done(result, error):
+            self._job = None
+            dlg.reset()
+            dlg.deleteLater()
+            if error:
+                self.error(error)
+            else:
+                then(result)
+
+        self._done = done
+        self._job.signals.done.connect(self._finish, Qt.QueuedConnection)
+        dlg.setValue(0)
+        QThreadPool.globalInstance().start(self._job)
+
+    def _finish(self, result, error):
+        self._done(result, error)
+
+    # --- katman listesi
+    def sync(self, row=None):
+        row = self.list.currentRow() if row is None else row
+        self.list.blockSignals(True)
+        self.list.clear()
+        for layer in self.layers:
+            item = QListWidgetItem(self._icon(layer), layer.name)
+            item.setFlags((item.flags() | Qt.ItemIsUserCheckable) & ~Qt.ItemIsDropEnabled)
+            item.setCheckState(Qt.Checked if layer.visible else Qt.Unchecked)
+            item.setData(Qt.UserRole, id(layer))
+            where = layer.path or "Bellekte; projeyle birlikte kaydedilir"
+            item.setToolTip(f"{layer.geometry_name()}\n{core.crs_label(layer.crs)}\n{where}")
+            self.list.addItem(item)
+        self.list.setIconSize(QSize(18, 18))
+        self.list.setCurrentRow(min(max(row, 0), len(self.layers) - 1))
+        self.list.blockSignals(False)
+        self._current_changed()
+        self.canvas.layers, self.canvas.crs = self.layers, self.crs
+        self.crs_label.setText(f"  {core.crs_label(self.crs)}  ")
+        self._title()
+        self.canvas.refresh()
+
+    def _icon(self, layer):
+        pix = QPixmap(18, 18)
+        pix.fill(Qt.transparent)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.Antialiasing)
+        colors = [c for _, c in layer.cats[:3]] if layer.cat_field else [layer.color]
+        kind = layer.geometry_name()
+        if kind in ("Raster", "Tablo"):
+            colors = ["#5b6b7a", "#a9b4bf", "#d7dde3"]
+        for i, c in enumerate(colors):
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(c))
+            if kind == "Nokta":
+                p.drawEllipse(4 + i * 3, 4, 9, 9)
+            elif kind == "Çizgi":
+                p.drawRect(1, 4 + i * 4, 16, 3)
+            else:
+                p.drawRect(2 + i * 5, 3, 14 - i * 5, 12)
+        p.end()
+        return QIcon(pix)
+
+    def _current_changed(self, *_):
+        self.table.set_layer(self.current())
+
+    def _item_changed(self, item):
+        layer = self.layers[self.list.row(item)]
+        layer.visible = item.checkState() == Qt.Checked
+        self._touch_refresh()
+
+    def _reordered(self, *_):
+        by = {id(l): l for l in self.layers}
+        self.layers[:] = [by[self.list.item(i).data(Qt.UserRole)] for i in range(self.list.count())]
+        self._touch_refresh()
+
+    def _layer_menu(self, pos):
+        if self.list.itemAt(pos) is None:
+            return
+        menu = QMenu(self)
+        for text, fn in (("Katmana yakınlaş", self.zoom_layer), ("Görünüm…", self.edit_style),
+                         ("Öznitelik tablosu", self.docks["Öznitelik tablosu"].show),
+                         ("Koordinat sistemini tanımla…", self.define_crs),
+                         ("Dışa aktar…", self.export_layer), ("Kaldır", self.remove_layer)):
+            menu.addAction(text, fn)
+        menu.exec(self.list.mapToGlobal(pos))
+
+    def add_layers(self, layers):
+        first = not any(l.kind != "table" for l in self.layers)
+        for layer in layers:
+            if self.crs is None and layer.kind != "table":
+                self.crs = layer.crs
+            self.layers.insert(0, layer)
+        self.touch()
+        self.sync(0)
+        if first:
+            self.zoom_all()
+        unknown = [l.name for l in layers if l.kind != "table" and l.crs is None]
+        if unknown:
+            self.message.setText(f"Koordinat sistemi tanımsız: {', '.join(unknown)}. Katman menüsünden tanımla.")
+        elif layers:
+            l = layers[0]
+            self.message.setText(f"{l.name} eklendi" + (f" ({len(l.gdf)} kayıt)" if l.gdf is not None else ""))
+
+    # --- veri açma
+    def choose_files(self):
+        pats = " ".join(f"*{e}" for e in sorted((core.VECTOR_EXT | core.RASTER_EXT) - {".gdb"}))
+        files, _ = QFileDialog.getOpenFileNames(self, "Veri aç", "", f"Coğrafi veri ({pats});;Tüm dosyalar (*)")
+        if files:
+            self.open_paths(files)
+
+    def choose_gdb(self):
+        path = QFileDialog.getExistingDirectory(self, "Adı .gdb ile biten klasörü seç")
+        if path and not path.lower().endswith(".gdb"):
+            self.error("Seçilen klasör bir .gdb değil. Adı .gdb ile biten klasörü seç.")
+        elif path:
+            self.open_paths([path])
+
+    def open_paths(self, paths):
+        jobs = []
+        try:
+            for path in paths:
+                ext = Path(path).suffix.lower()
+                if ext == ".pafta":
+                    return self.open_project(path)
+                if ext in core.RASTER_EXT:
+                    jobs.append((path, None, True))
+                    continue
+                subs = core.list_sublayers(path)
+                if not subs:
+                    raise core.PaftaError(f"{Path(path).name} içinde katman yok.")
+                names = [n for n, _ in subs]
+                if len(names) > 1:
+                    names = self.pick_sublayers(Path(path).name, subs)
+                jobs += [(path, n, False) for n in names]
+        except core.PaftaError as exc:
+            return self.error(str(exc))
+        if not jobs:
+            return None
+
+        def load():
+            good, bad = [], []
+            for path, sub, raster in jobs:
+                try:
+                    good.append(core.open_raster(path) if raster else core.open_vector(path, sub))
+                except core.PaftaError as exc:
+                    bad.append(str(exc))
+            return good, bad
+
+        def show(result):
+            good, bad = result
+            if good:
+                self.add_layers(good)
+            if bad:
+                self.error("\n\n".join(bad))
+
+        return self.run("Veri okunuyor…", load, show)
+
+    def pick_sublayers(self, name, subs):
+        from PySide6.QtWidgets import QDialogButtonBox, QVBoxLayout
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"{name}: katman seç")
+        dlg.resize(420, 420)
+        lst = QListWidget()
+        for sub, kind in subs:
+            item = QListWidgetItem(f"{sub}  ({kind or 'tablo'})")
+            item.setData(Qt.UserRole, sub)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if len(subs) <= 5 else Qt.Unchecked)
+            lst.addItem(item)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Aç")
+        buttons.button(QDialogButtonBox.Cancel).setText("Vazgeç")
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        box = QVBoxLayout(dlg)
+        box.addWidget(lst)
+        box.addWidget(buttons)
+        if dlg.exec() != QDialog.Accepted:
+            return []
+        items = [lst.item(i) for i in range(lst.count())]
+        return [i.data(Qt.UserRole) for i in items if i.checkState() == Qt.Checked]
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            self.open_paths(paths)
+
+    # --- katman işlemleri
+    def edit_style(self):
+        layer = self.need(vector=False)
+        if layer:
+            dlg = StyleDialog(self, layer)
+            if dlg.exec() == QDialog.Accepted:
+                dlg.apply()
+                self.touch()
+                self.sync()
+
+    def remove_layer(self):
+        layer = self.need(vector=False)
+        if layer is None:
+            return
+        if layer.dirty and QMessageBox.question(
+                self, "Pafta", f"“{layer.name}” katmanındaki veri başka bir dosyada yok. Yine de kaldırılsın mı?") != QMessageBox.Yes:
+            return
+        self.layers.remove(layer)
+        self.touch()
+        self.sync()
+
+    def define_crs(self):
+        layer = self.need()
+        if layer is None:
+            return
+        text, ok = QInputDialog.getText(self, "Koordinat sistemini tanımla",
+                                        "EPSG kodu (koordinatlar değişmez, yalnızca tanımlanır):",
+                                        text=str(layer.crs.to_epsg() or "") if layer.crs else "")
+        if not ok:
+            return
+        try:
+            crs = core.parse_crs(text)
+        except core.PaftaError as exc:
+            return self.error(str(exc))
+        layer.set_data(layer.gdf.set_crs(crs, allow_override=True))
+        layer.dirty = True
+        if self.crs is None:
+            self.crs = crs
+        self.touch()
+        self.sync()
+
+    def choose_map_crs(self):
+        text, ok = QInputDialog.getText(self, "Harita koordinat sistemi",
+                                        "EPSG kodu (örnek: 4326 WGS 84, 5254 TUREF / TM30):",
+                                        text=str(self.crs.to_epsg() or "") if self.crs else "")
+        if ok:
+            try:
+                self.crs = core.parse_crs(text)
+            except core.PaftaError as exc:
+                return self.error(str(exc))
+            self.touch()
+            self.sync()
+            self.zoom_all()
+
+    def export_layer(self):
+        layer = self.need()
+        if layer is None:
+            return
+        path, chosen = QFileDialog.getSaveFileName(
+            self, "Dışa aktar (seçim varsa yalnızca seçili kayıtlar)", f"{layer.name}.gpkg",
+            "GeoPackage (*.gpkg);;Shapefile (*.shp);;GeoJSON (*.geojson);;Dosya veritabanı (*.gdb);;CSV (*.csv)",
+            options=QFileDialog.DontConfirmOverwrite)
+        if not path:
+            return
+        if Path(path).suffix.lower() not in core.EXPORT_DRIVERS:
+            path += chosen.split("*")[1].rstrip(")")
+        data = layer.subset().copy()
+        self.run("Kaydediliyor…", lambda: core.export(data, path, layer.name if path.endswith((".gdb", ".gpkg")) else None),
+                 lambda _: self.message.setText(f"{len(data)} kayıt kaydedildi: {path}"))
+
+    # --- seçim
+    def _selection_changed(self):
+        self.canvas.refresh()
+
+    def _set_selection(self, fn):
+        layer = self.need()
+        if layer:
+            try:
+                layer.selected = fn(layer)
+            except core.PaftaError as exc:
+                return self.error(str(exc))
+            self.table.sync()
+            self.canvas.refresh()
+            self.message.setText(f"{int(layer.selected.sum())} nesne seçildi")
+
+    def clear_selection(self):
+        for layer in self.layers:
+            layer.selected[:] = False
+        self.table.sync()
+        self.canvas.refresh()
+
+    def select_box(self, box, mods):
+        def pick(layer):
+            if layer.kind != "vector":
+                raise core.PaftaError("Bu katmanda seçilecek geometri yok.")
+            arr, tree, _ = layer.geoms(self.crs)
+            hit = np.zeros(len(layer.gdf), dtype=bool)
+            hit[tree.query(shapely.box(*box), predicate="intersects")] = True
+            if mods & Qt.ShiftModifier:
+                return layer.selected | hit
+            return layer.selected & ~hit if mods & Qt.ControlModifier else hit
+        self._set_selection(pick)
+
+    def select_attribute(self):
+        layer = self.need()
+        if layer is None or not layer.fields:
+            return
+        dlg = FormDialog(self, "Özniteliğe göre seç", [
+            ("field", "Alan", "choice", [(str(f), f) for f in layer.fields]),
+            ("op", "Koşul", "choice", [(o, o) for o in core.OPERATORS]),
+            ("text", "Değer", "text", "")], f"Katman: {layer.name}", "Seç")
+        if dlg.exec() == QDialog.Accepted:
+            v = dlg.values()
+            self._set_selection(lambda l: core.attribute_mask(l.gdf, v["field"], v["op"], v["text"]))
+
+    def select_location(self):
+        layer = self.need()
+        others = [(l.name, l) for l in self.layers if l.kind == "vector" and l is not layer]
+        if layer is None:
+            return
+        if layer.kind != "vector" or not others:
+            return self.error("Konuma göre seçim için en az iki vektör katman gerekir.")
+        dlg = FormDialog(self, "Konuma göre seç", [
+            ("pred", "İlişki", "choice", [("kesişen", "intersects"), ("içinde kalan", "within"), ("içeren", "contains")]),
+            ("other", "Diğer katman", "choice", others)],
+            f"“{layer.name}” katmanından, diğer katmanla seçilen ilişkideki nesneler seçilir.", "Seç")
+        if dlg.exec() == QDialog.Accepted:
+            v = dlg.values()
+            self._set_selection(lambda l: core.location_mask(l.gdf, v["other"].subset(), v["pred"]))
+
+    def identify(self, x, y, tol):
+        parts = []
+        for layer in self.layers:
+            if not layer.visible or layer.kind != "vector":
+                continue
+            arr, tree, _ = layer.geoms(self.crs)
+            for i in tree.query(shapely.box(x - tol, y - tol, x + tol, y + tol), predicate="intersects")[:5]:
+                rows = "".join(f"<tr><td style='color:#5b6675;padding-right:10px'>{escape(str(f))}</td>"
+                               f"<td>{escape(render.format_value(layer.gdf[f].iat[i]))}</td></tr>" for f in layer.fields)
+                parts.append(f"<h4>{escape(layer.name)}, kayıt {i + 1}</h4><table>{rows}</table>")
+        self.info.setHtml("".join(parts) or "<p>Bu noktada nesne yok.</p>")
+        self.docks["Nesne bilgisi"].show()
+
+    # --- analiz
+    def run_tool(self, key):
+        title, note, spec, fn = TOOLS[key]
+        vectors = [(l.name, l) for l in self.layers if l.kind == "vector"]
+        need = 2 if any(s[0] == "b" for s in spec) else 1
+        if len(vectors) < need:
+            return self.error(f"Bu araç için en az {need} vektör katman aç.")
+        cur = self.current()
+        first = sorted(vectors, key=lambda v: v[1] is not cur)
+        rest = [v for v in first if v is not first[0]] + [first[0]]
+        fields = []
+        for k, label, kind, arg in spec:
+            if kind == "layer":
+                kind, arg = "choice", first if k == "a" else rest
+            elif kind == "field":
+                names = [("Tümünü tek nesne yap", None)] + [(str(f), f) for f in first[0][1].fields]
+                kind, arg = "choice", names
+            fields.append((k, label, kind, arg))
+        dlg = FormDialog(self, title, fields, note + " Seçim varsa yalnızca seçili nesneler kullanılır.")
+        if "field" in dlg.widgets:
+            def refill():
+                w = dlg.widgets["field"]
+                w.clear()
+                w.addItem("Tümünü tek nesne yap", None)
+                for f in dlg.widgets["a"].currentData().fields:
+                    w.addItem(str(f), f)
+            dlg.widgets["a"].currentIndexChanged.connect(refill)
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        v = dlg.values()
+        if v.get("b") is not None and v["a"] is v["b"]:
+            return self.error("İki farklı katman seç.")
+        name = f"{v['a'].name} - {title}"
+        inputs = {k: (x.subset().copy() if isinstance(x, core.Layer) else x) for k, x in v.items()}
+        return self.run(f"{title} çalışıyor…", lambda: fn(**inputs), lambda r: self.add_layers([core.Layer(name, r)]))
+
+    # --- görünüm
+    def zoom_all(self):
+        boxes = [b for b in (l.extent(self.crs) for l in self.layers) if b and np.isfinite(b).all()]
+        if boxes:
+            b = np.array(boxes)
+            self.canvas.set_extent((*b[:, :2].min(axis=0), *b[:, 2:].max(axis=0)))
+
+    def zoom_layer(self):
+        layer = self.need(vector=False)
+        if layer:
+            self.canvas.set_extent(layer.extent(self.crs))
+
+    def zoom_selection(self):
+        layer = self.need()
+        if layer and layer.kind == "vector" and layer.selected.any():
+            b = layer.geoms(self.crs)[2][layer.selected]
+            if not np.isnan(b).all():
+                self.canvas.set_extent((*np.nanmin(b[:, :2], axis=0), *np.nanmax(b[:, 2:], axis=0)), 1.3)
+
+    def _show_coord(self, xy):
+        if xy is None:
+            return self.coord.clear()
+        n = 6 if self.crs is not None and self.crs.is_geographic else 2
+        self.coord.setText(f"{xy[0]:.{n}f}  {xy[1]:.{n}f}  ".replace(".", ","))
+
+    def _show_scale(self):
+        self.scale.setEditText(f"1:{round(self.canvas.scale()):,}".replace(",", "."))
+
+    def _scale_entered(self, *_):
+        digits = "".join(c for c in self.scale.currentText().split(":")[-1] if c.isdigit())
+        if digits and int(digits):
+            self.canvas.set_scale(int(digits))
+
+    # --- çıktı
+    def export_map(self):
+        if not self.layers:
+            return self.error("Önce bir katman aç.")
+        dlg = FormDialog(self, "Harita çıktısı al", [
+            ("title", "Başlık", "text", Path(self.project_path).stem if self.project_path else ""),
+            ("page", "Sayfa", "choice", [("A4 yatay", "A4"), ("A3 yatay", "A3")])],
+            "Ekrandaki alan; lejant, kuzey oku ve ölçekle birlikte sayfaya yerleştirilir.", "Dosya seç…")
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        path, chosen = QFileDialog.getSaveFileName(self, "Çıktıyı kaydet", "harita.pdf", "PDF (*.pdf);;PNG (*.png)")
+        if not path:
+            return None
+        if Path(path).suffix.lower() not in (".pdf", ".png"):
+            path += ".png" if "png" in chosen else ".pdf"
+        try:
+            errors = self.write_map(path, **dlg.values())
+        except core.PaftaError as exc:
+            return self.error(str(exc))
+        self.message.setText(f"Çıktı kaydedildi: {path}")
+        return self.error("Bazı katmanlar çizilemedi:\n" + "\n".join(errors)) if errors else None
+
+    def write_map(self, path, title="", page="A4"):
+        dpi = 200
+        size = {"A4": QPageSize.A4, "A3": QPageSize.A3}[page]
+        if path.lower().endswith(".pdf"):
+            dev = QPdfWriter(path)
+            dev.setResolution(dpi)
+            dev.setTitle(title)
+            dev.setPageLayout(QPageLayout(QPageSize(size), QPageLayout.Landscape, QMarginsF(0, 0, 0, 0)))
+            w, h = dev.width(), dev.height()
+        else:
+            mm = {"A4": (297, 210), "A3": (420, 297)}[page]
+            w, h = (round(v / 25.4 * dpi) for v in mm)
+            dev = QImage(w, h, QImage.Format_RGB32)
+            dev.setDotsPerMeterX(round(dpi / 0.0254))
+            dev.setDotsPerMeterY(round(dpi / 0.0254))
+        p = QPainter()
+        if not p.begin(dev):
+            raise core.PaftaError("Dosya yazılamadı. Başka bir programda açık olabilir.")
+        errors = render.draw_layout(p, self.layers, self.crs, self.canvas.extent(), title, w, h, dpi)
+        p.end()
+        if isinstance(dev, QImage) and not dev.save(path):
+            raise core.PaftaError("Dosya yazılamadı. Klasöre yazma iznini kontrol et.")
+        return errors
+
+    # --- proje
+    def ok_to_discard(self):
+        if not self.modified or not self.layers:
+            return True
+        box = QMessageBox(QMessageBox.Question, "Pafta", "Projedeki değişiklikler kaydedilsin mi?", parent=self)
+        save = box.addButton("Kaydet", QMessageBox.AcceptRole)
+        drop = box.addButton("Kaydetme", QMessageBox.DestructiveRole)
+        box.addButton("Vazgeç", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is save:
+            return self.save_project()
+        return box.clickedButton() is drop
+
+    def new_project(self):
+        if self.ok_to_discard():
+            self.layers, self.crs, self.project_path, self.modified = [], None, None, False
+            self.sync()
+
+    def open_project(self, path=None):
+        if not self.ok_to_discard():
+            return
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "Proje aç", "", "Pafta projesi (*.pafta)")
+        if not path:
+            return
+
+        def show(result):
+            self.layers, self.crs, ext, missing = result
+            self.project_path, self.modified = str(path), False
+            self.sync(0)
+            self.canvas.set_extent(ext, 1.0) if ext else self.zoom_all()
+            if missing:
+                self.error("Açılamayan katmanlar var. Projeyi bu haliyle kaydedersen projeden çıkarılırlar:\n\n"
+                           + "\n".join(missing))
+        self.run("Proje açılıyor…", lambda: core.load_project(path), show)
+
+    def save_project(self, ask=False):
+        path = self.project_path
+        if ask or not path:
+            path, _ = QFileDialog.getSaveFileName(self, "Projeyi kaydet", "proje.pafta", "Pafta projesi (*.pafta)")
+            if not path:
+                return False
+            if not path.lower().endswith(".pafta"):
+                path += ".pafta"
+        try:
+            core.save_project(path, self.layers, self.crs, list(map(float, self.canvas.extent())))
+        except (core.PaftaError, OSError) as exc:
+            self.error(f"Proje kaydedilemedi.\n{exc}")
+            return False
+        self.project_path, self.modified = path, False
+        self._title()
+        self.message.setText("Proje kaydedildi")
+        return True
+
+    def closeEvent(self, e):
+        if self._job:
+            self.error("Bir işlem sürüyor. Bitince kapatabilirsin.")
+            e.ignore()
+        elif self.ok_to_discard():
+            e.accept()
+        else:
+            e.ignore()
+
+
+A, B = ("a", "Katman", "layer", None), ("b", "Diğer katman", "layer", None)
+TOOLS = {
+    "buffer": ("Tampon bölge", "Nesnelerin çevresinde verilen uzaklıkta alan oluşturur.",
+               [A, ("metres", "Uzaklık (m)", "number", 100.0), ("merge", "Sonuçları birleştir", "check", False)], core.buffer),
+    "clip": ("Kes", "Katmanı diğer katmanın sınırına göre keser.", [A, B], core.clip),
+    "intersection": ("Kesişim", "Ortak bölgeleri iki katmanın öznitelikleriyle çıkarır.", [A, B],
+                     lambda a, b: core.overlay(a, b, "intersection")),
+    "union": ("Birleşim", "İki alan katmanını tüm parçalarıyla üst üste bindirir.", [A, B],
+              lambda a, b: core.overlay(a, b, "union")),
+    "difference": ("Fark", "Diğer katmanla örtüşen bölgeleri siler.", [A, B],
+                   lambda a, b: core.overlay(a, b, "difference")),
+    "dissolve": ("Kaynaştır", "Aynı değere sahip nesneleri tek nesnede toplar.",
+                 [A, ("field", "Gruplama alanı", "field", None)], core.dissolve),
+    "sjoin": ("Konuma göre birleştir", "Kesişen nesnelerin özniteliklerini ekler.", [A, B], core.spatial_join),
+    "merge": ("Katmanları birleştir", "İki katmanın kayıtlarını tek katmanda toplar.", [A, B], core.merge),
+    "centroid": ("Alan içi nokta", "Her nesne için içinde kalan bir nokta üretir.", [A], core.centroid),
+    "measures": ("Alan ve uzunluk ekle", "Elipsoit üzerinde m² ve m değerlerini tabloya ekler.", [A], core.add_measures),
+    "reproject": ("Koordinat dönüştür", "Koordinatları başka bir sisteme çevirir.",
+                  [A, ("crs", "Hedef EPSG kodu", "text", "5254")], core.reproject),
+}
+
+
+def self_test():
+    """Paketlenmiş uygulamanın veri, koordinat ve çizim bileşenlerini dener."""
+    import tempfile
+
+    import geopandas as gpd
+    import rasterio
+
+    app = QApplication(sys.argv)  # noqa: F841
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        tmp = Path(tmp)
+        data = gpd.GeoDataFrame({"ad": ["Işık"]}, geometry=[shapely.box(5e5, 44e5, 5e5 + 100, 44e5 + 100)], crs=5254)
+        for name in ("t.gdb", "t.gpkg", "t.shp"):
+            core.export(data, tmp / name, "t")
+        layer = core.open_vector(tmp / "t.gdb", "t")
+        assert layer.gdf["ad"][0] == "Işık" and layer.gdf.to_crs(4326).crs.to_epsg() == 4326
+        assert len(core.buffer(layer.gdf, 10)) == 1
+        with rasterio.open(tmp / "t.tif", "w", driver="GTiff", width=20, height=20, count=1, dtype="float32",
+                           crs="EPSG:5254", transform=rasterio.transform.from_origin(5e5 - 50, 44e5 + 150, 10, 10)) as dst:
+            dst.write(np.ones((20, 20), "float32"), 1)
+        win = MainWindow()
+        win.add_layers([core.open_raster(tmp / "t.tif"), layer])
+        assert win.write_map(str(tmp / "t.pdf"), title="Deneme") == []
+        assert (tmp / "t.pdf").stat().st_size > 5000
+
+
+def main():
+    if "--self-test" in sys.argv:
+        self_test()
+        return 0
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    app.setApplicationName("Pafta")
+    app.setFont(QFont("Segoe UI" if sys.platform == "win32" else "DejaVu Sans", 9))
+    win = MainWindow()
+    win.show()
+    if sys.argv[1:]:
+        win.open_paths(sys.argv[1:])
+    return app.exec()

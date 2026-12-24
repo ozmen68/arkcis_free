@@ -1,0 +1,37 @@
+# İşlev haritası ve plan
+
+Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan bağımsız bir masaüstü uygulaması.
+
+## Kurallar
+
+- Kaynak: Esri'nin herkese açık belgeleri, açık biçimler ve açık kaynak kitaplıklar.
+- Kurulu ArcGIS Pro incelenmez. [Esri Ana Sözleşmesi](https://esri.com/content/dam/esrisites/media/legal/ma-full/ma-full.pdf) B.1(d) derlenmiş ürünlerde tersine mühendisliği yasaklar.
+- Esri kodu, simgesi, ekran tasarımı ve marka adı kullanılmaz.
+- Her aşama Windows'ta test edilmiş, çalışan bir sürümle biter.
+
+## Aşamalar
+
+| Aşama | Kapsam | Durum |
+| --- | --- | --- |
+| 1. Görüntüle ve analiz et | Veri açma, harita, katman, tablo, 11 analiz aracı, tek sayfa çıktı | İlk sürüm hazır |
+| 2. Düzenle | Çizim, köşe düzenleme, yakalama, geri alma, alan hesaplama, tablo birleştirme, kaynağa güvenli kayıt | Sırada |
+| 3. Haritacılık | Dereceli semboller, sınıflandırma, ifadeyle etiket, çoklu harita, sayfa düzeni, seri pafta, WMS/WMTS/WFS altlıkları | |
+| 4. Veritabanı | Alt tür ve alan tanım kümeleri, ilişki sınıfları, topoloji kuralları, PostGIS, çok kullanıcılı düzenleme ve sürümleme | |
+| 5. Raster ve arazi (Spatial Analyst) | Raster hesaplama, eğim, bakı, gölgeleme, eşyükselti, enterpolasyon, hidroloji, maliyet uzaklığı, yoğunluk | |
+| 6. Otomasyon | Araç kutusu, model kurucu, Python penceresi, toplu işlem, eklenti sistemi | |
+| 7. Görüntü (Image Analyst, Reality) | Bant işlemleri, sınıflandırma, coğrafi referanslama, ortofoto, derin öğrenme | |
+| 8. Ağ ve konum (Network Analyst, StreetMap, Business Analyst, Territory Design) | Rota, hizmet alanı, tesis yerleştirme, adres eşleme, bölge tasarımı | |
+| 9. 3B (3D Analyst) | 3B sahne, TIN, LiDAR, görünürlük, hacim | |
+| 10. İstatistik (Geostatistical Analyst) | Kriging, mekânsal istatistik, kümeleme, zaman ve grafikler | |
+| 11. Paylaşım ve iş akışı (Publisher, Data Interoperability, Data Reviewer, Workflow Manager) | Harita paketi, web yayını, veri dönüştürme, kalite denetimi, iş akışı | |
+| 12. Sektör araçları (Indoors, Aviation, Maritime, Bathymetry, Linear Referencing, Topographic Mapping) | Bina içi, havacılık, denizcilik, batimetri, doğrusal referans, topoğrafik üretim | |
+
+Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pro/latest/get-started/overview-of-extensions-in-arcgis-pro.html) alındı. Aşama sırası bizim kararımız: sonraki aşamalar öncekilerin üzerine kurulur.
+
+## Dış veriye ya da hizmete bağlı olanlar
+
+Bunlar yalnızca yazılımla karşılanamaz; açık bir karşılık seçilecek:
+
+- StreetMap Premium ve Business Analyst verileri: OpenStreetMap ve açık istatistikler
+- ArcGIS Online ve Enterprise hizmetleri: PostGIS ve açık OGC servisleri
+- `.aprx`, `.lyrx` gibi Esri proje dosyaları: ne kadarının açılabileceği araştırılacak

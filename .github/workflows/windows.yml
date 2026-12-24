@@ -1,0 +1,38 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test-ve-paket:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt pytest pyinstaller
+      - run: python -m pytest -q
+      - name: Paketi oluştur
+        run: >
+          pyinstaller --noconfirm --windowed --name Pafta
+          --collect-all pyogrio --collect-all rasterio --collect-all pyproj --collect-all shapely
+          pafta_baslat.py
+      - name: Paketi dene
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $p = Start-Process dist/Pafta/Pafta.exe -ArgumentList '--self-test' -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Paket 2 dakikada yanıt vermedi' }
+          if ($p.ExitCode -ne 0) { throw "Paket denemesi başarısız: $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pafta-Windows
+          path: dist/Pafta
+          retention-days: 30
