@@ -141,7 +141,7 @@ def test_build_and_run_a_model(win, parcels, tmp_path, monkeypatch):
     w = win.new_model()
     forms = []
     monkeypatch.setattr(widgets.FormDialog, "exec", lambda d: (forms.pop(0)(d), QDialog.Accepted)[1])
-    forms += [lambda d: d.widgets["label"].setText("Parsel"), lambda d: (d.widgets["label"].setText("mesafe"), d.widgets["kind"].setCurrentIndex(5),
+    forms += [lambda d: d.widgets["label"].setText("Parsel"), lambda d: (d.widgets["label"].setText("mesafe"), d.widgets["kind"].setCurrentIndex(d.widgets["kind"].findData("number")),
                                                                         d.widgets["value"].setText("12,5"))]
     w.add_input()
     w.add_input()

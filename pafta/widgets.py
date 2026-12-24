@@ -50,6 +50,8 @@ class MapCanvas(QWidget):
     vertexAdded = Signal(float, float)
     vertexDeleted = Signal(int)
     dragged = Signal(object, object)  # başlangıç, bitiş
+    stopAdded = Signal(float, float)
+    modeChanged = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -63,6 +65,7 @@ class MapCanvas(QWidget):
         self.draw_kind = "Polygon"
         self.handles, self.links = np.empty((0, 2)), {}
         self.ghost = None        # taşınan seçimin sınırı
+        self.track, self.stops = [], []     # rota paneli: çizgiler ve duraklar
         self._grab = self._hover = self._cursor = self._snap = None
         self._timer = QTimer(self, singleShot=True, interval=90)
         self._timer.timeout.connect(self.redraw)
@@ -82,6 +85,11 @@ class MapCanvas(QWidget):
         if mode != "vertex":
             self.set_handles(None)
         self.setCursor({"pan": Qt.OpenHandCursor, "identify": Qt.WhatsThisCursor}.get(mode, Qt.CrossCursor))
+        self.update()
+        self.modeChanged.emit(mode)
+
+    def set_track(self, lines, stops):
+        self.track, self.stops = list(lines or []), list(stops)
         self.update()
 
     def set_handles(self, xy, links=None):
@@ -191,6 +199,20 @@ class MapCanvas(QWidget):
         self._again = False
         self._pool.waitForDone(30000)
 
+    def _paint_track(self, p):
+        for xy in self.track:
+            line = QPolygonF([self.to_screen(*q) for q in xy])
+            for colour, width in (("#ffffff", 8), ("#1f6fb2", 5)):
+                p.setPen(QPen(QColor(colour), width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                p.drawPolyline(line)
+        for n, q in enumerate(self.stops, 1):
+            c = self.to_screen(*q)
+            p.setPen(QPen(QColor("#ffffff"), 2))
+            p.setBrush(QColor("#c2410c"))
+            p.drawEllipse(c, 10, 10)
+            p.drawText(QRectF(c.x() - 12, c.y() - 10, 24, 20), Qt.AlignCenter, str(n))
+        p.setBrush(Qt.NoBrush)
+
     def paintEvent(self, _):
         p = QPainter(self)
         p.fillRect(self.rect(), QColor("#ffffff"))
@@ -203,6 +225,7 @@ class MapCanvas(QWidget):
             p.setPen(QColor("#5b6675"))
             p.drawText(self.rect(), Qt.AlignCenter, "Başlamak için Dosya menüsünden veri aç\nya da dosyayı buraya sürükle.")
         p.setRenderHint(QPainter.Antialiasing)
+        self._paint_track(p)
         if self._box:
             p.setPen(QPen(render.SELECT, 1.5))
             p.setBrush(QColor(0, 200, 230, 40))
@@ -264,6 +287,8 @@ class MapCanvas(QWidget):
             if self.mode == "draw" and self.draw_kind == "Point":
                 self.finish()
             self.update()
+        elif e.button() == Qt.LeftButton and self.mode == "route":
+            self.stopAdded.emit(*self.to_map(pos))
         elif e.button() == Qt.LeftButton and self.mode == "vertex":
             self._grab = self._near_handle(pos)
             if self._grab is None:

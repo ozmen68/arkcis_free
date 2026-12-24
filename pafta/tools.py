@@ -1,7 +1,7 @@
 """Araç kutusu: bütün araçların tek listesi. Menüler, modeller, toplu işlem ve Python aynı yoldan çalışır.
 
 Alan türleri
-  raster, vector, points, polygons, table : katman; dördüncü değer doluysa katman boş bırakılabilir
+  raster, vector, points, roads, polygons, table : katman; dördüncü değer doluysa katman boş bırakılabilir
   rasters : en az iki rasterden oluşan sıralı liste
   field, number_field (":b" eki bağlı olduğu katmanı değiştirir) : alan adı; dördüncü değer doluysa boş olabilir
   number, cell, check, choice, text, lines, formula, file : değer"""
@@ -11,12 +11,12 @@ from pathlib import Path
 
 import numpy as np
 
-from . import core, edit, imagetools, rastertools
+from . import core, edit, imagetools, nettools, rastertools
 from .core import Layer, PaftaError
 
-LAYERS = ("raster", "vector", "points", "polygons", "table")
-SHAPES = {"points": "Nokta", "polygons": "Alan"}
-WHAT = {"raster": "raster", "vector": "vektör", "points": "nokta", "polygons": "alan", "table": "tablo ya da vektör"}
+LAYERS = ("raster", "vector", "points", "roads", "polygons", "table")
+SHAPES = {"points": "Nokta", "roads": "Çizgi", "polygons": "Alan"}
+WHAT = {"raster": "raster", "vector": "vektör", "points": "nokta", "roads": "çizgi", "polygons": "alan", "table": "tablo ya da vektör"}
 
 
 @dataclass
@@ -146,6 +146,8 @@ for _group, _items in (("Vektör analizi", _VECTOR), ("Veri", _DATA)):
 for _prefix, _family, _items in (("raster_", "Raster: ", rastertools.TOOLS), ("image_", "Görüntü: ", imagetools.TOOLS)):
     for _key, (_group, _title, _note, _params, _fn, _suffix, _ramp) in _items.items():
         register(Tool(_prefix + _key, _family + _group, _title, _note, _params, _fn, _suffix, _ramp))
+for _key, (_group, _title, _note, _params, _fn) in nettools.TOOLS.items():
+    register(Tool("net_" + _key, "Ağ ve konum: " + _group, _title, _note, _params, lambda v, p, fn=_fn: fn(v)))
 
 
 def get(tool_id):

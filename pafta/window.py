@@ -23,6 +23,7 @@ from .georefui import GeorefWindow
 from .layoutui import LayoutWindow
 from .modelui import ModelWindow
 from .toolui import BatchDialog, History, PluginDialog, PythonPanel, Toolbox, ToolForm
+from .routeui import RoutePanel
 from .widgets import AttributeTable, DomainDialog, FormDialog, MapCanvas, StyleDialog, TopologyDialog
 
 STYLE = """
@@ -138,12 +139,17 @@ class MainWindow(QMainWindow):
         self.log.to_model.connect(self.model_from_history)
         self.python = PythonPanel(lambda: self.layers, self.add_layers, self.folder)
         self.python.busy.connect(self._script_busy)
+        self.route = RoutePanel(self)
+        self.route.pick.connect(lambda on: self.modes["route" if on else "pan"].trigger())
+        self.canvas.stopAdded.connect(self.route.add_stop)
+        self.canvas.modeChanged.connect(lambda mode: self.route.add.setChecked(mode == "route"))
         self.docks = {}
         for title, widget, area in (("Katmanlar", self.list, Qt.LeftDockWidgetArea),
                                     ("Öznitelik tablosu", self.table, Qt.BottomDockWidgetArea),
                                     ("Nesne bilgisi", self.info, Qt.RightDockWidgetArea),
                                     ("Araç kutusu", self.toolbox, Qt.RightDockWidgetArea),
                                     ("İşlem geçmişi", self.log, Qt.RightDockWidgetArea),
+                                    ("Rota", self.route, Qt.RightDockWidgetArea),
                                     ("Python", self.python, Qt.BottomDockWidgetArea)):
             dock = QDockWidget(title, self)
             dock.setObjectName(title)
@@ -151,7 +157,7 @@ class MainWindow(QMainWindow):
             self.addDockWidget(area, dock)
             self.docks[title] = dock
         self.tabifyDockWidget(self.docks["Araç kutusu"], self.docks["İşlem geçmişi"])
-        for title in ("Öznitelik tablosu", "Nesne bilgisi", "Araç kutusu", "İşlem geçmişi", "Python"):
+        for title in ("Öznitelik tablosu", "Nesne bilgisi", "Araç kutusu", "İşlem geçmişi", "Rota", "Python"):
             self.docks[title].hide()
         self.resizeDocks([self.docks["Katmanlar"]], [260], Qt.Horizontal)
 
@@ -264,10 +270,13 @@ class MainWindow(QMainWindow):
 
         m = self.menuBar().addMenu("Raster")
         groups = {}
-        for family in ("Raster", "Görüntü"):
-            if family == "Görüntü":
+        for family in ("Raster", "Görüntü", "Ağ ve konum"):
+            if family != "Raster":
                 m = self.menuBar().addMenu(family)
+            if family == "Görüntü":
                 act(m, "Coğrafi referansla…", self.georeference)
+            if family == "Ağ ve konum":
+                act(m, "Haritada rota çiz", lambda: self.modes["route"].trigger(), "Ctrl+R")
             for t in [t for t in tools.ALL.values() if t.group.startswith(family + ": ")]:
                 if t.group not in groups:
                     groups[t.group] = m.addMenu(t.group.removeprefix(family + ": "))
@@ -298,13 +307,15 @@ class MainWindow(QMainWindow):
                                 ("select", "Seç", "Tıkla ya da kutu çiz. Shift ekler, Ctrl çıkarır"),
                                 ("identify", "Bilgi", "Bir nesneye tıkla"),
                                 ("measure", "Uzunluk", "Tıklayarak ölç, çift tıklayarak bitir"),
-                                ("area", "Alan", "Tıklayarak ölç, çift tıklayarak bitir")):
+                                ("area", "Alan", "Tıklayarak ölç, çift tıklayarak bitir"),
+                                ("route", "Rota", "Durakları sırayla haritada tıkla")):
             a = QAction(text, self, checkable=True)
             a.setToolTip(tip)
             a.triggered.connect(lambda _, x=mode, t=tip: (self.canvas.set_mode(x), self.message.setText(t)))
             group.addAction(a)
             bar.addAction(a)
             self.modes[mode] = a
+        self.modes["route"].triggered.connect(lambda _: (self.docks["Rota"].show(), self.docks["Rota"].raise_()))
         self.modes["pan"].setChecked(True)
         bar.addSeparator()
         for a, text in ((full, "Tümünü göster"), (tab, "Tablo"), (out, "Çıktı al"), (page, "Sayfa düzeni")):
@@ -978,6 +989,8 @@ class MainWindow(QMainWindow):
         self.canvas.layers, self.canvas.crs = self.layers, self.crs
         self.crs_label.setText(f"  {core.crs_label(self.crs)}  ")
         self._title()
+        self.route.refresh()
+        self.route.show_track()
         self.canvas.refresh()
 
     # --- haritalar
