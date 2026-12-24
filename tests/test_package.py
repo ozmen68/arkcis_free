@@ -77,11 +77,23 @@ def test_layer_look_file(tmp_path):
         package.load_style(c, tmp_path / "b")
 
 
+@pytest.mark.parametrize("local", ["UTF-8", "cp1252"])
 @pytest.mark.parametrize("ext", [e for e in core.EXPORT_DRIVERS if e != ".json"])
-def test_every_export_format_reads_back(tmp_path, ext):
+def test_every_export_format_reads_back(tmp_path, monkeypatch, ext, local):
+    import locale
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda *a: local)     # Windows'un dili sonucu değiştirmemeli
     g = vec(shapely.Point(X, Y), shapely.Point(X + 5, Y), ad=["Şırnak", "Iğdır"], n=[1, 2]).gdf
     core.export(g, tmp_path / f"a{ext}")
     back = core.open_vector(tmp_path / f"a{ext}", core.list_sublayers(tmp_path / f"a{ext}")[0][0] if ext in (".gdb", ".gpkg", ".kml", ".dxf") else None).gdf
     assert len(back) == 2
     if ext != ".dxf":
         assert "Iğdır" in back[next(c for c in back.columns if c.lower() in ("ad", "name"))].tolist()
+
+
+def test_old_turkish_files_open_on_any_windows(tmp_path, monkeypatch):
+    import locale
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda *a: "cp1252")
+    (tmp_path / "eski.csv").write_bytes("ad,n\nIğdır,1\n".encode("cp1254"))
+    (tmp_path / "yeni.csv").write_bytes("ad,n\nIğdır,1\n".encode("utf-8"))
+    for name in ("eski", "yeni"):
+        assert core.open_vector(tmp_path / f"{name}.csv").gdf["ad"].tolist() == ["Iğdır"]

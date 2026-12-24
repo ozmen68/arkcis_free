@@ -126,7 +126,7 @@ def test_batch_conversion(tmp_path):
     files = [src / "a.shp", src / "b.gdb", src / "c.geojson"]
     done, skipped = convert.convert_files(files, out, ".geojson", 4326)
     assert [d[1] for d in done] == ["a", "b_bir", "b_iki"] and len(skipped) == 1
-    assert json.loads((out / "a.geojson").read_text())["features"][0]["properties"]["ad"] == "Şile"
+    assert json.loads((out / "a.geojson").read_text(encoding="utf-8"))["features"][0]["properties"]["ad"] == "Şile"
     assert convert.convert_files(files[:1], out, ".geojson")[0][0][1] == "a_2"      # üzerine yazmaz
     done, _ = convert.convert_files(files[:2], out, ".gpkg", 3857, "hepsi")
     assert len(core.list_sublayers(out / "hepsi.gpkg")) == 3 and core.open_vector(out / "hepsi.gpkg", "a").gdf.crs.to_epsg() == 3857

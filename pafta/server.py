@@ -1,5 +1,6 @@
 """Haritayı ağda yayınlar: web haritası, WMS 1.1.1/1.3.0 ve OGC API - Features. Yalnızca okunur."""
 import json
+import os
 import re
 import socket
 import threading
@@ -23,6 +24,10 @@ class _Bad(Exception):
     def __init__(self, text, code=400, name="InvalidParameterValue"):
         super().__init__(text)
         self.code, self.name = code, name
+
+
+class Site(ThreadingHTTPServer):
+    allow_reuse_address = os.name != "nt"       # Windows'ta bu ayar dolu kapıyı ikinci programa da verir
 
 
 def addresses():
@@ -74,7 +79,7 @@ class Publisher:
             def log_message(self, *_):
                 pass
         try:
-            self.http = ThreadingHTTPServer(("0.0.0.0" if shared else "127.0.0.1", port), Handler)
+            self.http = Site(("0.0.0.0" if shared else "127.0.0.1", port), Handler)
         except OSError as exc:
             raise PaftaError(f"{port} numaralı kapı kullanılamıyor. Başka bir numara dene.\n{exc}") from exc
         self.http.daemon_threads = True

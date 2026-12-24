@@ -388,9 +388,21 @@ def list_sublayers(path):
         raise PaftaError(f"Dosya açılamadı: {Path(path).name}\n{exc}") from exc
 
 
-def _shp_encoding(path):
-    """Kod sayfası bildirmeyen eski Shapefile'larda Türkçe Windows kodlaması kullan."""
+def _encoding(path):
+    """Kod sayfası bildirmeyen eski dosyalarda Türkçe Windows kodlaması; bilgisayarın diline bağlı kalmaz."""
     path = Path(path)
+    ext = path.suffix.lower()
+    if ext == ".csv":
+        with open(path, "rb") as fh:
+            head = fh.read(4_000_000)
+        try:
+            head[:head.rfind(b"\n") + 1 or None].decode("utf-8")
+            return "UTF-8"
+        except UnicodeDecodeError:
+            return "cp1254"
+    if ext in (".tab", ".mif"):
+        with open(path, "rb") as fh:
+            return "cp1254" if b"neutral" in fh.read(300).lower() else None
     if path.suffix.lower() != ".shp" or any(path.with_suffix(e).exists() for e in (".cpg", ".CPG")):
         return None
     for ext in (".dbf", ".DBF"):
@@ -408,10 +420,10 @@ def open_vector(path, sublayer=None) -> Layer:
     opts = {}
     if sublayer is not None:
         opts["layer"] = sublayer
-    enc = _shp_encoding(path)
-    if enc:
-        opts["encoding"] = enc
     try:
+        enc = _encoding(path)
+        if enc:
+            opts["encoding"] = enc
         stamp = source_stamp(path)
         if Path(path).suffix.lower() in osm.EXT and (sublayer or osm.ROADS) in osm.READ:
             layer = Layer(f"{Path(path).name.split('.')[0]} - {sublayer or osm.ROADS}", osm.READ[sublayer or osm.ROADS](path),
@@ -595,8 +607,12 @@ def export(gdf, path, layer_name=None, geom_type=None, replace=False, multi=Fals
             opts["CREATE_SHAPE_AREA_AND_LENGTH_FIELDS"] = "YES"
     if ext in (".gdb", ".gpkg"):
         opts["layer"] = layer_name
-    if ext == ".shp":
+    if ext in (".shp", ".csv", ".tab"):
         opts["encoding"] = "UTF-8"
+    if ext == ".csv":
+        opts["WRITE_BOM"] = "YES"       # Excel Türkçe harfleri ancak böyle tanır
+    if ext == ".tab":
+        opts["ENCODING"] = "UTF-8"
     if ext in (".geojson", ".json", ".kml", ".gpx") and data.crs and data.crs.to_epsg() != 4326:
         data = data.to_crs(4326)
     if ext == ".kml":       # Google Earth'ün gösterdiği ad
