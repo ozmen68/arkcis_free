@@ -20,6 +20,7 @@ from rasterio.vrt import WarpedVRT
 from rasterio.windows import Window, from_bounds
 from scipy import ndimage
 
+from . import nets
 from .core import PaftaError
 from .imagery import COLORS, _crs, tag_classes
 from .raster import _finish, _open, _profile, _target
@@ -67,6 +68,19 @@ class Grid:
             self.ds = self.vrt
         self.width, self.height, self.transform = self.ds.width, self.ds.height, self.ds.transform
         self.cell = own * ratio
+        self.range = None
+
+    def to_byte(self):
+        """8 bit olmayan görüntüyü, 8 bit görüntüyle eğitilmiş modeller için 0-255 aralığına yayar."""
+        if all(self.src.dtypes[b - 1] == "uint8" for b in self.bands):
+            return self
+        k = max(1, max(self.src.width, self.src.height) / 1000)
+        some = self.src.read(self.bands, masked=True, out_shape=(len(self.bands), max(1, int(self.src.height / k)), max(1, int(self.src.width / k)))).astype("float32")
+        good = np.isfinite(some.filled(np.nan)).all(0)
+        if good.any():
+            lo, hi = np.percentile(some.data[:, good], (1, 99), axis=1)
+            self.range = lo.astype("float32")[:, None, None], np.maximum(hi - lo, 1e-6).astype("float32")[:, None, None]
+        return self
 
     def read(self, x, y, w, h):
         out = np.zeros((len(self.bands), h, w), "float32")
@@ -76,6 +90,8 @@ class Grid:
             got = self.ds.read(self.bands, window=Window(x0, y0, x1 - x0, y1 - y0), masked=True)
             data = got.filled(0).astype("float32")
             good = ~np.ma.getmaskarray(got).all(0) & np.isfinite(data).all(0)
+            if self.range is not None:
+                data = np.clip((data - self.range[0]) / self.range[1] * 255, 0, 255)
             cut = (slice(y0 - y, y1 - y), slice(x0 - x, x1 - x))
             out[(slice(None), *cut)] = np.where(good, data, 0)
             ok[cut] = good
@@ -422,10 +438,17 @@ def train(layer, labels, field, path, task=PIXEL, area=None, rest=True, cell=0.0
             raise PaftaError(f"Başlangıç modelinin eğitim dosyası bulunamadı: {side.name}. Bu dosya modelle aynı klasörde durmalı.")
         before = torch.load(side, map_location="cpu", weights_only=True)
         old = before["bilgi"]
-        if old["task"] != task:
+        if old["task"] != task and not old.get("arch"):
             raise PaftaError("Başlangıç modeli başka bir iş için eğitilmiş (piksel / nesne).")
-        bands, cell = bands or old["bands"], cell or old["cell"]
+        bands, cell = bands or old["bands"], cell or (old["cell"] if old["task"] == task else 0.0)
+    arch = before["bilgi"].get("arch") if before else None
     s = samples(layer, labels, field, task, area, rest, cell, bands, tile, point, seed, report)
+    if arch:
+        with _open(layer) as src, Grid(src, s.cell, s.bands) as g:
+            span = g.to_byte().range
+        if span is not None:
+            for im in s.images:
+                im[:] = np.clip((im - span[0]) / span[1] * 255, 0, 255)
     rng = np.random.default_rng(seed)
     torch.manual_seed(seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -433,8 +456,8 @@ def train(layer, labels, field, path, task=PIXEL, area=None, rest=True, cell=0.0
         torch.set_num_threads(max(1, os.cpu_count() or 1))
     learn, check = np.flatnonzero(~s.val), np.flatnonzero(s.val)
     if before is not None:
-        mean, std, base = before["mean"], before["std"], before["bilgi"]["base"]
-        if before["bilgi"]["bands"] != s.bands:
+        mean, std, base = before["mean"], before["std"], before["bilgi"].get("base", 0)
+        if len(before["bilgi"]["bands"]) != len(s.bands) or not arch and before["bilgi"]["bands"] != s.bands:
             raise PaftaError(f"Başlangıç modeli {before['bilgi']['bands']} bantlarıyla eğitilmiş; aynı bantları seç.")
     else:
         some = np.concatenate([s.images[i][:, s.known[i]][:, ::max(1, s.known[i].sum() // 4000)] for i in learn], 1) if any(s.known[i].any() for i in learn) else None
@@ -442,19 +465,23 @@ def train(layer, labels, field, path, task=PIXEL, area=None, rest=True, cell=0.0
             raise PaftaError("Eğitim için yeterli dolu piksel yok.")
         mean, std, base = some.mean(1).tolist(), np.maximum(some.std(1), 1e-6).tolist(), SIZES[size]
     outputs = len(s.classes) + (5 if task == OBJECT else 0)
-    net = _net(len(s.bands), outputs, base, mean, std, task).to(device, memory_format=torch.channels_last)
+    net = nets.unet34(outputs, mean, std, task == OBJECT) if arch else _net(len(s.bands), outputs, base, mean, std, task)
+    net = net.to(device, memory_format=torch.channels_last)
     if before is not None:
         own, got = net.state_dict(), before["net"]
-        if [c for c in before["bilgi"]["classes"]] != s.classes:   # sınıflar değiştiyse yalnızca son katman yeniden öğrenilir
-            got = {k: v for k, v in got.items() if own[k].shape == v.shape and not k.startswith("head.2")}
+        if before["bilgi"]["classes"] != s.classes or before["bilgi"]["task"] != task:   # sınıflar değiştiyse son katman yeniden öğrenilir
+            got = {k: v for k, v in got.items() if k in own and own[k].shape == v.shape and not k.startswith(("head.2", "segmentation_head"))}
         net.load_state_dict(got, strict=False)
     import copy
     calm = copy.deepcopy(net).eval()    # ağırlıkların kayan ortalaması: denetlenen ve saklanan ağ budur
     seen = 0
     batch = 8
     steps = int(np.clip(math.ceil(2 * len(learn) / batch), 12 if task == PIXEL else 24, 200))
-    opt = torch.optim.AdamW(net.parameters(), lr=2e-3, weight_decay=1e-3)
-    plan = torch.optim.lr_scheduler.OneCycleLR(opt, 3e-3 if before is None else 1e-3, total_steps=steps * epochs, pct_start=.2)
+    groups, top = [{"params": list(net.parameters())}], 3e-3 if before is None else 1e-3
+    if arch:    # hazır omurga yavaş, yeni katmanlar hızlı öğrenir
+        groups, top = [{"params": list(m.parameters())} for m in (net.encoder, net.decoder, net.segmentation_head)], [3e-4, 1e-3, 3e-3]
+    opt = torch.optim.AdamW(groups, lr=2e-3, weight_decay=1e-3)
+    plan = torch.optim.lr_scheduler.OneCycleLR(opt, top, total_steps=steps * epochs, pct_start=.2)
     weight = None
     if task == PIXEL:
         n = np.array([s.count[c] for c in s.classes], float)
@@ -513,6 +540,8 @@ def train(layer, labels, field, path, task=PIXEL, area=None, rest=True, cell=0.0
     net.load_state_dict(best[2])
     info = {"task": task, "classes": s.classes, "bands": s.bands, "cell": s.cell, "tile": s.tile, "size": s.size, "base": base, "epochs": best[3],
             "score": best[0], "threshold": best[1].attrs.get("eşik", .3), "metrics": best[1].to_dict("records"), "count": s.count, "photos": len(s.images)}
+    if arch:
+        info.update(arch=arch, byte=True, source=before["bilgi"].get("source", ""))
     info = json.loads(json.dumps(info, default=float))     # numpy sayıları dosyaya girmesin
     report("Model kaydediliyor")
     _save(torch, net.cpu().eval(), path, info, mean, std)
@@ -523,24 +552,30 @@ def _weights(path):
     return Path(path).with_suffix(".egitim")
 
 
-def _save(torch, net, path, info, mean, std):
+def _export(torch, net, path, info, example, outputs, axes):
+    """Ağı, bilgisi içinde saklanan ONNX dosyasına yazar."""
     import warnings
     import onnx
     part = path.with_name(f".{path.stem}.{os.getpid()}.onnx")
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            torch.onnx.export(net, (torch.zeros(1, len(info["bands"]), 64, 64),), str(part), dynamo=False, opset_version=17, input_names=["goruntu"],
-                              output_names=["sonuc"], dynamic_axes={"goruntu": {0: "n", 2: "h", 3: "w"}, "sonuc": {0: "n", 2: "h", 3: "w"}})
+            torch.onnx.export(net, (example,), str(part), dynamo=False, opset_version=17, input_names=["goruntu"], output_names=outputs, dynamic_axes=axes)
         model = onnx.load_from_string(part.read_bytes())
         onnx.helper.set_model_props(model, {KEY: json.dumps(info, ensure_ascii=False)})
         part.write_bytes(model.SerializeToString())
         os.replace(part, path)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def _save(torch, net, path, info, mean, std):
+    try:
+        _export(torch, net, path, info, torch.zeros(1, len(info["bands"]), 64, 64), ["sonuc"],
+                {"goruntu": {0: "n", 2: "h", 3: "w"}, "sonuc": {0: "n", 2: "h", 3: "w"}})
         torch.save({"net": net.state_dict(), "bilgi": info, "mean": mean, "std": std}, _weights(path))
     except OSError as exc:
         raise PaftaError(f"Model yazılamadı: {path}\n{exc}") from exc
-    finally:
-        part.unlink(missing_ok=True)
 
 
 # --- ağ çıktısından nesneye ------------------------------------------------------------------------------
@@ -757,14 +792,23 @@ def _tiles(g, tile, pad):
             yield c, r, min(step, g.width - c), min(step, g.height - r)
 
 
-def pixels(layer, path, model_path, confidence=0.0, tile=512, report=lambda t: None):
-    """Pafta'nın eğittiği modelle her pikseli sınıflandırır. Güveni `confidence` (%) altında kalan piksel boş bırakılır."""
+def _grid(src, info, cell, bands):
+    if bands and info and len(bands) != len(info["bands"]):
+        raise PaftaError(f"Bu model {len(info['bands'])} bant istiyor; {len(bands)} bant yazıldı.")
+    return Grid(src, cell, bands or (info or {}).get("bands"))
+
+
+def pixels(layer, path, model_path, confidence=0.0, tile=512, bands=None, report=lambda t: None):
+    """Pafta'da eğitilen ya da kütüphaneden indirilen modelle her pikseli sınıflandırır. Güveni `confidence` (%) altında kalan piksel boş bırakılır."""
     path, model = _target(path, layer), Model(model_path)
     _need(model, PIXEL)
     if not model.info:
         raise PaftaError("Bu model Pafta'da eğitilmemiş. “Derin öğrenme (ONNX)” aracını kullan.")
-    info, pad = model.info, 64
-    with _open(layer) as src, Grid(src, info["cell"], info["bands"]) as g:
+    info, pad = model.info, 96 if model.info.get("arch") else 64
+    colors = info.get("colors") or ["#d9d9d9" if n == "Arka plan" else COLORS[i % len(COLORS)] for i, n in enumerate(info["classes"])]
+    with _open(layer) as src, _grid(src, info, info["cell"], bands) as g:
+        if info.get("byte"):
+            g.to_byte()
         jobs = list(_tiles(g, tile, pad))
         with rasterio.open(path, "w", **_profile(g.width, g.height, g.transform, _crs(src), "int32", 0)) as dst:
             for n, (c, r, w, h) in enumerate(jobs, 1):
@@ -776,7 +820,7 @@ def pixels(layer, path, model_path, confidence=0.0, tile=512, report=lambda t: N
                     dst.write(res[cut].astype("int32"), 1, window=Window(c, r, w, h))
                 if n % 10 == 0 or n == len(jobs):
                     report(f"Sınıflandırılıyor: {n}/{len(jobs)}")
-            tag_classes(dst, [[i, n, "#d9d9d9" if n == "Arka plan" else COLORS[(i - 1) % len(COLORS)]] for i, n in enumerate(info["classes"], 1)])
+            tag_classes(dst, [[i, n, colors[i - 1]] for i, n in enumerate(info["classes"], 1)])
     return _finish(path)
 
 
@@ -809,7 +853,7 @@ def _foreign(outs, size):
     raise PaftaError(f"Modelin çıktısı tanınmadı: {', '.join(str(o.shape) for o in outs)}. Pafta'nın eğittiği modeller ve YOLO (v5, v8 ve sonrası) desteklenir.")
 
 
-def detect(layer, model_path, confidence=0.0, shape="sınır", names="", cell=0.0, scale=1 / 255, area=None, report=lambda t: None):
+def detect(layer, model_path, confidence=0.0, shape="sınır", names="", cell=0.0, scale=1 / 255, area=None, bands=None, report=lambda t: None):
     """Nesneleri bulur: sınıfı, güveni (%) ve boyutuyla alan katmanı. confidence 0 ise eğitimde bulunan en iyi eşik kullanılır."""
     model = Model(model_path)
     _need(model, OBJECT)
@@ -818,15 +862,20 @@ def detect(layer, model_path, confidence=0.0, shape="sınır", names="", cell=0.
     dims = model.entry.shape
     if len(dims) != 4:
         raise PaftaError(f"Modelin girdisi (1, bant, satır, sütun) biçiminde olmalı; bu model {dims} istiyor.")
-    if info:
+    boxed = bool(info) and info.get("form") == "kutu"     # hazır kutu modeli: çıktısı kutular ve sınıf güvenleri
+    if boxed:
+        tile, pad, cell, limit = info["tile"], info["pad"], cell or info["cell"], confidence / 100 or info["threshold"]
+    elif info:
         tile = max(512, int(math.ceil(info["size"] * 4 / 32)) * 32)
-        pad, bands, cell, limit = max(48, int(math.ceil(info["size"] * .75 / 16)) * 16), info["bands"], cell or info["cell"], confidence / 100 or info["threshold"]
+        pad, bands, cell, limit = max(48, int(math.ceil(info["size"] * .75 / 16)) * 16), bands, cell or info["cell"], confidence / 100 or info["threshold"]
     else:
         tile = dims[2] if isinstance(dims[2], int) else 640
-        pad, bands, limit = tile // 6, list(range(1, (dims[1] if isinstance(dims[1], int) else 3) + 1)), confidence / 100 or .25
+        pad, bands, limit = tile // 6, bands or list(range(1, (dims[1] if isinstance(dims[1], int) else 3) + 1)), confidence / 100 or .25
     boxes, scores, kinds, shapes = [], [], [], []
-    with _open(layer) as src, Grid(src, cell, bands) as g:
+    with _open(layer) as src, _grid(src, info, cell, bands) as g:
         crs, t = _crs(src), g.transform
+        if info and info.get("byte"):
+            g.to_byte()
         fence = shapely.union_all(shapely.make_valid(_pixels(_features(area, crs, "Çalışma alanı"), g))) if area is not None else None
         jobs = [j for j in _tiles(g, tile, pad) if fence is None or fence.intersects(shapely.box(j[0], j[1], j[0] + j[2], j[1] + j[3]))]
         for n, (c, r, w, h) in enumerate(jobs, 1):
@@ -836,7 +885,12 @@ def detect(layer, model_path, confidence=0.0, shape="sınır", names="", cell=0.
             if not ok[pad:pad + h, pad:pad + w].any():
                 continue
             got = model.run(x[None] if info or "uint8" in model.entry.type else x[None] * scale)
-            if info:
+            if boxed:
+                b, s, k, o = got[0], got[1].max(1), got[1].argmax(1), None
+                on = np.flatnonzero(s >= limit)
+                on = on[_suppress(b[on], s[on], info["overlap"])] if len(on) else on
+                b, s, k = b[on], s[on], k[on]
+            elif info:
                 b, s, k, o = _decode(got[0][0], len(info["classes"]), limit, shape != "kutu")
             else:
                 b, s, k = _foreign(got, tile)
@@ -851,7 +905,7 @@ def detect(layer, model_path, confidence=0.0, shape="sınır", names="", cell=0.
             kinds.append(k[on])
             shapes += [None if o is None or o[i] is None else shapely.transform(o[i], lambda v, dx=c - pad, dy=r - pad: v + [dx, dy]) for i in on]
         boxes, scores, kinds = (np.concatenate(v) if v else np.zeros(d) for v, d in ((boxes, (0, 4)), (scores, 0), (kinds, 0)))
-        keep = _suppress(boxes, scores, .45) if len(boxes) else np.zeros(0, int)
+        keep = _suppress(boxes, scores, info["overlap"] if boxed else .45) if len(boxes) else np.zeros(0, int)
         geoms = []
         for i in keep:
             plain = shapely.box(*boxes[i])

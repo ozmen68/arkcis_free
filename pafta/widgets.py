@@ -5,7 +5,7 @@ import pandas as pd
 import shapely
 from pyproj import Geod, Transformer
 from PySide6.QtCore import QAbstractTableModel, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, QRectF, QRunnable, QObject, QSize, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QPainterPath, QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QSpinBox, QStyledItemDelegate, QTableView, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
@@ -51,6 +51,8 @@ class MapCanvas(QWidget):
     vertexDeleted = Signal(int)
     dragged = Signal(object, object)  # başlangıç, bitiş
     stopAdded = Signal(float, float)
+    pointed = Signal(float, float, bool)    # akıllı çizim: yer, dahil mi
+    outlineKey = Signal(str)
     modeChanged = Signal(str)
     refreshed = Signal()            # katman, seçim ya da görünüm değişti
 
@@ -66,6 +68,7 @@ class MapCanvas(QWidget):
         self.draw_kind = "Polygon"
         self.handles, self.links = np.empty((0, 2)), {}
         self.ghost = None        # taşınan seçimin sınırı
+        self.preview, self.dots = None, []  # önerilen sınır ve tıklanan yerler
         self.track, self.stops = [], []     # rota paneli: çizgiler ve duraklar
         self._grab = self._hover = self._cursor = self._snap = None
         self._timer = QTimer(self, singleShot=True, interval=90)
@@ -91,6 +94,10 @@ class MapCanvas(QWidget):
 
     def set_track(self, lines, stops):
         self.track, self.stops = list(lines or []), list(stops)
+        self.update()
+
+    def set_preview(self, geom, dots):
+        self.preview, self.dots = geom, list(dots)
         self.update()
 
     def set_handles(self, xy, links=None):
@@ -228,6 +235,7 @@ class MapCanvas(QWidget):
             p.drawText(self.rect(), Qt.AlignCenter, "Başlamak için Dosya menüsünden veri aç\nya da dosyayı buraya sürükle.")
         p.setRenderHint(QPainter.Antialiasing)
         self._paint_track(p)
+        self._paint_preview(p)
         if self._box:
             p.setPen(QPen(render.SELECT, 1.5))
             p.setBrush(QColor(0, 200, 230, 40))
@@ -264,6 +272,26 @@ class MapCanvas(QWidget):
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(self.to_screen(*self._snap), 7, 7)
 
+    def _paint_preview(self, p):
+        if self.preview is not None:
+            path = QPainterPath()
+            path.setFillRule(Qt.OddEvenFill)
+            for part in shapely.get_parts(self.preview):
+                if part.geom_type == "Polygon":
+                    for ring in (part.exterior, *part.interiors):
+                        path.addPolygon(QPolygonF([self.to_screen(*q) for q in shapely.get_coordinates(ring)]))
+                        path.closeSubpath()
+            p.setBrush(QColor(224, 0, 192, 70))
+            p.setPen(QPen(QColor("#ffffff"), 4))
+            p.drawPath(path)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor("#e000c0"), 2))
+            p.drawPath(path)
+        for x, y, on in self.dots:
+            p.setPen(QPen(QColor("#ffffff"), 2))
+            p.setBrush(QColor("#1a8f3c" if on else "#d0342c"))
+            p.drawEllipse(self.to_screen(x, y), 6, 6)
+
     def resizeEvent(self, _):
         self.refresh(delay=True)
 
@@ -289,6 +317,8 @@ class MapCanvas(QWidget):
             if self.mode == "draw" and self.draw_kind == "Point":
                 self.finish()
             self.update()
+        elif e.button() in (Qt.LeftButton, Qt.RightButton) and self.mode == "outline":
+            self.pointed.emit(*self.to_map(pos), e.button() == Qt.LeftButton and not e.modifiers() & Qt.ShiftModifier)
         elif e.button() == Qt.LeftButton and self.mode == "route":
             self.stopAdded.emit(*self.to_map(pos))
         elif e.button() == Qt.LeftButton and self.mode == "vertex":
@@ -379,7 +409,10 @@ class MapCanvas(QWidget):
 
     def keyPressEvent(self, e):
         step = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, 1), Qt.Key_Down: (0, -1)}.get(e.key())
-        if step:
+        smart = {Qt.Key_Escape: "cancel", Qt.Key_Return: "accept", Qt.Key_Enter: "accept", Qt.Key_Backspace: "undo", Qt.Key_S: "size"}.get(e.key())
+        if smart and self.mode == "outline" and not e.modifiers() & Qt.ControlModifier:
+            self.outlineKey.emit(smart)
+        elif step:
             self.centre = (self.centre[0] + step[0] * self.width() * self.res / 5,
                            self.centre[1] + step[1] * self.height() * self.res / 5)
             self.refresh(delay=True)

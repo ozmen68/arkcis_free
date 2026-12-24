@@ -25,7 +25,7 @@ from . import raster, script, tools
 from .georefui import GeorefWindow
 from .layoutui import LayoutWindow
 from .modelui import ModelWindow
-from . import deepui, droneui
+from . import deepui, droneui, zoo, zooui
 from .shareui import FlowPanel, Sharing
 from .timeui import TimeBar
 from .toolui import BatchDialog, History, PluginDialog, PythonPanel, Toolbox, ToolForm
@@ -159,6 +159,7 @@ class MainWindow(QMainWindow):
         self.route = RoutePanel(self)
         scroll = QScrollArea(widgetResizable=True, frameShape=QScrollArea.NoFrame)      # yazı tipi büyükse panel haritayı itmez, kayar
         scroll.setWidget(self.route)
+        self.smart = zooui.SmartDraw(self)
         self.route.pick.connect(lambda on: self.modes["route" if on else "pan"].trigger())
         self.canvas.stopAdded.connect(self.route.add_stop)
         self.canvas.modeChanged.connect(lambda mode: self.route.add.setChecked(mode == "route"))
@@ -297,6 +298,7 @@ class MainWindow(QMainWindow):
             if family == "Görüntü":
                 act(m, "Drone fotoğraflarını işle…", lambda: droneui.open_dialog(self))
                 act(m, "Coğrafi referansla…", self.georeference)
+                act(m, "Hazır model kütüphanesi…", lambda: zooui.open_library(self))
                 act(m, "Örnek alanlar", self.show_samples)
                 act(m, "Derin öğrenme modeli eğit…", lambda: deepui.open_train(self, self.samples.layer()))
                 act(m, "Eğitim örneklerini dışa aktar…", lambda: deepui.open_export(self, self.samples.layer()))
@@ -396,6 +398,12 @@ class MainWindow(QMainWindow):
             group.addAction(a)
             bar.addAction(a)
             self.modes[mode] = a
+        a = QAction("Akıllı çiz", self, checkable=True)
+        a.setToolTip("Görüntüde bir nesneye tıkla, sınırı kendiliğinden çizilsin")
+        a.triggered.connect(lambda _: self.smart.start())
+        group.addAction(a)
+        bar.addAction(a)
+        self.modes["outline"] = a
         bar.addSeparator()
         for a, text in ((merge, "Birleştir"), (delete, "Sil"), (snap, "Yakalama")):
             a.setIconText(text)
@@ -1537,6 +1545,9 @@ class MainWindow(QMainWindow):
         return str(Path(self.project_path).parent if self.project_path else Path.home())
 
     def run_tool(self, key, preset=None):
+        model = {"image_land": "arazi", "image_trees": "agac", "image_outline": "sinir"}.get(key)
+        if model and not zoo.ready(model):
+            return zooui.need(self, model, lambda: self.run_tool(key, preset))
         try:
             tool = tools.get(key)
             dlg = ToolForm(self, tool, self.layers, self.current(), self.folder(), preset)
@@ -2195,6 +2206,35 @@ def self_test():
         win.canvas.stop()
 
 
+def self_test_models():
+    """Hazır modelleri gerçekten indirir ve yapay bir görüntüde çalıştırır."""
+    import tempfile
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+    from . import outline
+    QCoreApplication([])
+    lines = []
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        tmp = Path(tmp)
+        r = np.random.default_rng(0)
+        im = np.array([90, 125, 75.0])[:, None, None] + r.normal(0, 6, (3, 600, 600))
+        im[:, 200:320, 240:420] = np.array([190, 90, 70])[:, None, None] + r.normal(0, 4, (3, 120, 180))
+        with rasterio.open(tmp / "g.tif", "w", driver="GTiff", width=600, height=600, count=3, dtype="uint8", crs="EPSG:32635", transform=from_origin(5e5, 44e5, .1, .1)) as d:
+            d.write(np.clip(im, 0, 255).astype("uint8"))
+        photo = core.open_raster(tmp / "g.tif")
+        for key, e in zoo.ALL.items():
+            t = time.time()
+            zoo.install(key)
+            lines.append(f"{e.title}: indi ve hazırlandı, {time.time() - t:.0f} sn")
+        tools.execute("image_land", {"r": photo}, str(tmp / "a.tif"))
+        found = tools.execute("image_trees", {"r": photo})[0]
+        shape, sure = outline.View(photo, 5e5 + 30, 44e5 - 30, 60).outline([(5e5 + 33, 44e5 - 26, True)])
+        lines.append(f"ağaç: {len(found.gdf)}, sınır alanı: {shape.area:.0f} m² (gerçek 216), güven {sure:.2f}")
+        assert abs(shape.area - 216) < 20
+    return "\n".join(lines)
+
+
 def self_test_online():
     """HTTPS üzerinden tek bir altlık karosu ister."""
     from PySide6.QtGui import QImage
@@ -2223,6 +2263,14 @@ def main():
         from . import scene3d
         QCoreApplication([])
         return 0 if scene3d.trial() else 1
+    if "--hazir-model-dene" in sys.argv:
+        try:
+            text, code = self_test_models(), 0
+        except Exception:
+            import traceback
+            text, code = traceback.format_exc(), 1
+        Path("pafta_model_deneme.log").write_text(text, encoding="utf-8")
+        return code
     if "--self-test-online" in sys.argv:
         self_test_online()
         return 0

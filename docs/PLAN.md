@@ -27,6 +27,8 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 12. Sektör araçları (Indoors, Aviation, Maritime, Bathymetry, Linear Referencing, Topographic Mapping) | Bina içi, havacılık, denizcilik, batimetri, doğrusal referans, topoğrafik üretim | Hazır (0.12) |
 | 13. Drone (Reality) | Drone fotoğraflarından nokta bulutu, yüzey modeli ve ortofoto | Hazır (0.13) |
 | 14. Derin öğrenme ve sınıflandırma | Örnek çizme, model eğitme, nesne algılama, piksel ve nesne tabanlı sınıflandırma, doğruluk | Hazır (0.14) |
+| 15. Hazır modeller | Önceden eğitilmiş arazi örtüsü, ağaç ve sınır modelleri; tıklayarak çizim; hazır modeli kendi örneklerine uyarlama | Hazır (0.15) |
+| 16. İleri görüntü işleme | Atmosferik düzeltme, radar (SAR), hiperspektral analiz, Gram-Schmidt ve diğer keskinleştirme yöntemleri, gelişmiş değişim algılama | Sırada |
 
 Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pro/latest/get-started/overview-of-extensions-in-arcgis-pro.html) alındı. Aşama sırası bizim kararımız: sonraki aşamalar öncekilerin üzerine kurulur.
 
@@ -44,7 +46,9 @@ Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pr
 - Güneşlenme en çok 4 milyon hücreyle, TIN en çok 2 milyon noktayla çalışır.
 - Drone işleme, aşağı bakan fotoğraflar içindir. Ortofotoda bina arkasında kalan yerler ayrıca denetlenmez, yüksek yapıların kenarı kayabilir. Kaplamalı 3B ağ model (mesh) üretilmez.
 - Drone kotları kontrol noktası verilmezse fotoğraftaki GPS yüksekliğine dayanır; bu yükseklik metrelerce sapabilir. Tek hat halindeki uçuşlar kontrol noktası ister.
-- Derin öğrenme işlemcide çalışır; Windows paketinde ekran kartı hızlandırması yoktur. Hazır eğitilmiş model gelmez: ağ, senin örneklerinden sıfırdan öğrenir, bu yüzden genel amaçlı büyük modellerden daha çok örnek ister.
+- Derin öğrenme işlemcide çalışır; Windows paketinde ekran kartı hızlandırması yoktur.
+- Hazır modeller ilk kullanımda huggingface.co adresinden iner. Arazi örtüsü modeli Fransa'da, ağaç modeli ABD'de eğitildi; Türkiye görüntüsünde denenmedi. Açık lisanslı hazır araç (otomobil) ve tek tek bina modeli bulunamadı.
+- Ağaç modeli kendi örneklerine uyarlanamaz; uyarlama arazi örtüsü modelinden başlar.
 - Başka yazılımların modellerinden YOLO (v5, v8 ve sonrası) ile bölütleme ağları ONNX olarak açılır. ArcGIS'in `.dlpk` paketleri açılmaz. Nokta bulutu ve video üzerinde derin öğrenme yoktur.
 - Rotada kavşaklardaki dönüş yasakları, canlı trafik, saat aralığı ve toplu taşıma hesaba katılmaz. Araç planı tek depoyla ve en fazla 400 siparişle çalışır.
 - Türkiye için hazır adres veritabanı yoktur; adres eşleme senin yer verinle, OpenStreetMap adresleriyle ya da çevrimiçi sunucuyla yapılır.

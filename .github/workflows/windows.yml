@@ -70,6 +70,16 @@ jobs:
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Betik 2 dakikada bitmedi' }
           Get-Content betik.log -Encoding utf8
           if ($p.ExitCode -ne 0) { throw "Betik başarısız: $($p.ExitCode)" }
+      - name: Hazır modelleri dene
+        continue-on-error: true  # dış sunucuya bağlıdır, paketi engellemez
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $p = Start-Process dist/Pafta/Pafta.exe -ArgumentList '--hazir-model-dene' -PassThru
+          if (-not $p.WaitForExit(300000)) { $p.Kill(); throw 'Hazır modeller 5 dakikada bitmedi' }
+          if (Test-Path pafta_model_deneme.log) { Get-Content pafta_model_deneme.log -Encoding utf8 }
+          if ($p.ExitCode -ne 0) { throw "Hazır model denemesi başarısız: $($p.ExitCode)" }
       - name: Çevrimiçi altlığı dene
         continue-on-error: true  # dış sunucuya bağlıdır, paketi engellemez
         shell: pwsh

@@ -270,7 +270,7 @@ def core_bands(layer):
         return n - 1 if n > 1 and src.colorinterp[-1].name == "alpha" else n
 
 
-def open_train(host, layer=None):
+def open_train(host, layer=None, start=""):
     try:
         images, marks = _inputs(host, layer)
         areas = [l for l in host.layers if l.kind == "vector" and l.geometry_name() == "Alan"]
@@ -281,10 +281,11 @@ def open_train(host, layer=None):
                   ("rest", "Etiketsiz yer", "choice", [("Arka plan say (çalışma alanındaki her şey çizildi)", True), ("Yok say (yalnızca çizdiklerimden öğren; piksel için)", False)]),
                   ("cell", "Çalışma hücresi, metre (0: görüntününki)", "number", 0.0), ("point", "Nokta ve çizgi örneklerin genişliği (m)", "number", 0.0),
                   ("size", "Model boyutu", "choice", [(k, k) for k in deep.SIZES]), ("epochs", "En çok tur", "number", 40.0),
-                  ("start", "Başlangıç modeli (isteğe bağlı)", "open", ("", "Pafta modeli (*.onnx)")), ("path", "Model dosyası", "save", (str(path), "Model (*.onnx)"))]
+                  ("start", "Başlangıç modeli (isteğe bağlı)", "open", (start, "Pafta modeli (*.onnx)")), ("path", "Model dosyası", "save", (str(path), "Model (*.onnx)"))]
         dlg = _Form(host, "Derin öğrenme modeli eğit", fields,
                     "Örneklerin beşte biri denetim için ayrılır; bildirilen başarı bu parçalardan ölçülür. Nesne algılamada çalışma alanındaki bütün nesneler çizilmiş olmalı; "
-                    "yarısı çizildiyse çizilen bölgeyi çalışma alanı olarak seç. Eğitim işlemcide dakikalar, büyük veride saatler sürebilir; Vazgeç düğmesi o ana kadarki en iyi modeli saklar.", "Eğit")
+                    "yarısı çizildiyse çizilen bölgeyi çalışma alanı olarak seç. Eğitim işlemcide dakikalar, büyük veride saatler sürebilir; Vazgeç düğmesi o ana kadarki en iyi modeli saklar. "
+                    "Başlangıç modeli olarak kütüphanedeki arazi örtüsü modeli verilirse ağ görüntüyü tanıyarak başlar; model boyutu o zaman kullanılmaz.", "Eğit")
         dlg.widgets["size"].setCurrentIndex(1)
         if dlg.exec() != QDialog.Accepted:
             return None

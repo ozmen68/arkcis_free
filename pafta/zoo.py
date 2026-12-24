@@ -1,0 +1,198 @@
+"""Hazır eğitilmiş model kütüphanesi: indirme, özet denetimi ve programın model biçimine çevirme."""
+import hashlib
+import json
+import os
+import shutil
+import tempfile
+import urllib.error
+import urllib.request
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from . import deep, nets
+from .core import PaftaError
+from .online import AGENT, CACHE
+
+HUB = "https://huggingface.co"
+OUTLINE = "sınır"
+
+
+@dataclass(frozen=True)
+class Entry:
+    id: str
+    title: str
+    task: str                 # deep.PIXEL, deep.OBJECT ya da OUTLINE
+    text: str
+    limits: str
+    licence: str
+    credit: str
+    repo: str
+    revision: str             # sabit sürüm: dosya sonradan değişse de aynı model iner
+    file: str
+    sha256: str
+    size: int
+    files: tuple = ("model.onnx",)
+    extra: dict = field(default_factory=dict)
+
+    @property
+    def page(self):
+        return f"{HUB}/{self.repo}"
+
+    @property
+    def url(self):
+        return f"{HUB}/{self.repo}/resolve/{self.revision}/{self.file}"
+
+
+# modelin kendi sınıf sırası (19 çıktıdan geçerli 15'i): çıktı numarası, ad, renk
+LAND = [(0, "Bina", "#db0e9a"), (1, "Geçirimli yüzey", "#938e7b"), (2, "Geçirimsiz yüzey (yol, otopark)", "#f80c00"), (3, "Çıplak toprak", "#a97101"), (4, "Su", "#1553ae"),
+        (5, "İğne yapraklı ağaç", "#194a26"), (6, "Geniş yapraklı ağaç", "#46e483"), (7, "Çalılık", "#f3a60d"), (8, "Bağ", "#660082"), (9, "Otsu alan", "#55ff00"),
+        (10, "Tarım alanı", "#fff30d"), (11, "Sürülmüş toprak", "#e4df7c"), (12, "Yüzme havuzu", "#3de6eb"), (13, "Kar", "#ffffff"), (17, "Sera", "#8ab3a0")]
+
+ALL = {e.id: e for e in (
+    Entry("arazi", "Arazi örtüsü (FLAIR)", deep.PIXEL,
+          "Hava fotoğrafından bina, yol, su, ağaç, tarım ve sera dahil 15 sınıflı arazi örtüsü haritası çıkarır. Kendi örneklerinle model eğitirken başlangıç modeli de olur.",
+          "20 cm hücreli, renkli hava fotoğrafıyla ve Fransa'da eğitildi. Başka ülkelerde ve mevsimlerde orman ile otsu alan karışabilir.",
+          "Etalab 2.0 (kaynak gösterilir)", "IGN Fransa, FLAIR-INC", "IGNF/FLAIR-INC_rgb_15cl_resnet34-unet", "d8a81bc5bc46357677ba0569e83c4c68d3f78b89",
+          "FLAIR-INC_rgb_15cl_resnet34-unet_weights.pth", "d0033871116361360fa6d2024cc4425a01858afdff1bef2ed1d35514cd48a015", 97_932_755, ("model.onnx", "model.egitim")),
+    Entry("agac", "Ağaç tacı (DeepForest)", deep.OBJECT, "Hava ya da drone görüntüsünde ağaçları tek tek bulur; her ağaç için kutu, güven ve boyut verir.",
+          "10 cm hücreli renkli görüntüyle ve ABD ormanlarında eğitildi. Taçların iç içe geçtiği sık ormanda sayım eksik kalabilir.",
+          "MIT", "Weecology, DeepForest", "weecology/deepforest-tree", "cc21436bc5d572dde8ff5f93c1e71a32f563cace", "model.safetensors",
+          "d37a7af0b5ba2754282a80d41b4c7b66e8c7149234df5bf3f41bdaf57d329fc8", 129_049_980),
+    Entry("sinir", "Tıklayarak sınır (SAM 2.1)", OUTLINE, "Tıkladığın bina, tarla, otopark ya da ağacın sınırını kendiliğinden çizer. Kutu ve nokta katmanlarını gerçek sınıra da çevirir.",
+          "Nesnenin ne olduğunu söylemez, yalnızca sınırını çizer.", "Apache 2.0", "Meta AI, SAM 2.1; ONNX: vietanhdev", "vietanhdev/segment-anything-2.1-onnx-models",
+          "6a3ac868340a3196a349050a6efae22a5acc0330", "sam2.1_hiera_tiny_20260221.zip", "c602cb3f6fd297312a415f885f0df3f0eef9fbb334b069c9d30e828f2ae7c69a", 116_507_723,
+          ("encoder.onnx", "decoder.onnx")),
+)}
+
+
+def home():
+    return Path(os.environ.get("PAFTA_MODELS") or CACHE.parent / "modeller")
+
+
+def folder(key):
+    return home() / key
+
+
+def ready(key):
+    e = ALL[key]
+    try:
+        made = json.loads((folder(key) / "bilgi.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return False
+    return made.get("sha256") == e.sha256 and all((folder(key) / f).is_file() for f in e.files)
+
+
+def path(key):
+    if not ready(key):
+        raise PaftaError(f"“{ALL[key].title}” modeli indirilmemiş. Görüntü > Hazır model kütüphanesi'nden indir.")
+    return folder(key) / ALL[key].files[0]
+
+
+def remove(key):
+    shutil.rmtree(folder(key), ignore_errors=True)
+
+
+def download(e, target, report=lambda t: None):
+    """Dosyayı indirir ve özetini denetler; özet tutmazsa dosya kullanılmaz."""
+    digest, done = hashlib.sha256(), 0
+    try:
+        with urllib.request.urlopen(urllib.request.Request(e.url, headers={"User-Agent": AGENT}), timeout=60) as r, open(target, "wb") as f:
+            while block := r.read(1 << 20):
+                f.write(block)
+                digest.update(block)
+                done += len(block)
+                if done > e.size + (1 << 20):
+                    raise PaftaError("İndirilen dosya beklenenden büyük; kullanılmadı.")
+                report(f"{e.title} indiriliyor: {done / 1e6:.0f} / {e.size / 1e6:.0f} MB")
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+        raise PaftaError(f"Model indirilemedi. İnternet bağlantını ve kurum ağının huggingface.co adresine izin verdiğini denetle.\n{exc}") from exc
+    if digest.hexdigest() != e.sha256:
+        raise PaftaError("İndirilen dosya bozuk ya da değiştirilmiş; kullanılmadı. Yeniden dene.")
+
+
+def install(key, report=lambda t: None, source=None):
+    """Modeli indirir (ya da `source` dosyasını alır), çevirir ve kütüphaneye koyar."""
+    e = ALL[key]
+    if key != "sinir":
+        nets.torch_()     # çeviri için gerekir; büyük dosyayı boşuna indirmeyelim
+    try:
+        home().mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(home()).free < e.size * 4:
+            raise PaftaError(f"Model için diskte en az {e.size * 4 / 1e9:.1f} GB boş yer gerekiyor.")
+        work = Path(tempfile.mkdtemp(prefix=f".{key}_", dir=home()))
+    except OSError as exc:
+        raise PaftaError(f"Model klasörü yazılamıyor: {home()}\n{exc}") from exc
+    try:
+        raw = work / "indirilen"
+        if source is None:
+            download(e, raw, report)
+        else:
+            shutil.copyfile(source, raw)
+            if hashlib.sha256(raw.read_bytes()).hexdigest() != e.sha256:
+                raise PaftaError("Bu dosya beklenen model dosyası değil.")
+        report(f"{e.title} hazırlanıyor")
+        {"arazi": _land, "agac": _tree, "sinir": _outline}[key](raw, work, e)
+        raw.unlink()
+        (work / "bilgi.json").write_text(json.dumps({"sha256": e.sha256, "ad": e.title, "lisans": e.licence, "kaynak": e.page, "yapan": e.credit}, ensure_ascii=False, indent=1), "utf-8")
+        remove(key)
+        os.replace(work, folder(key))
+    except OSError as exc:
+        raise PaftaError(f"Model kaydedilemedi: {exc}") from exc
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return path(key)
+
+
+def _base(e, **more):
+    return {"task": e.task, "bands": [1, 2, 3], "byte": True, "source": f"{e.credit} - {e.licence} - {e.page}", **more}
+
+
+def _land(raw, work, e):
+    torch = nets.torch_()
+    state = torch.load(raw, map_location="cpu", weights_only=True)
+    state = state.get("state_dict", state)
+    mean, std = [105.08, 110.87, 101.82], [52.17, 45.38, 44.0]
+    net, head, use = nets.unet34(len(LAND), mean, std), "model.seg_model.", [i for i, _, _ in LAND]
+    got = {k[len(head):]: v for k, v in state.items() if k.startswith(head)}
+    for k in ("segmentation_head.0.weight", "segmentation_head.0.bias"):   # eğitimde kullanılmayan sınıflar atılır
+        got[k] = got[k][use].clone()
+    _load(net, got)
+    info = _base(e, classes=[n for _, n, _ in LAND], colors=[c for _, _, c in LAND], cell=.2, size=None, arch="unet34", threshold=.5)
+    deep._save(torch, net.eval(), work / "model.onnx", info, mean, std)
+
+
+def _tree(raw, work, e):
+    torch = nets.torch_()
+    net = nets.retinanet(1, 400)
+    _load(net, {k.removeprefix("model."): torch.from_numpy(v) for k, v in _safetensors(raw).items()})
+    info = _base(e, classes=["Ağaç"], cell=.1, form="kutu", tile=400, pad=50, threshold=.3, overlap=.15, size=None)
+    deep._export(torch, net.eval(), work / "model.onnx", info, torch.zeros(1, 3, 400, 400), ["kutu", "guven"], None)
+
+
+def _load(net, state):
+    missing, extra = net.load_state_dict(state, strict=False)
+    lost = [k for k in missing if k not in ("mean", "std", "mid", "wh")]
+    if lost or extra:
+        raise PaftaError(f"Model dosyası beklenen yapıda değil ({len(lost)} eksik, {len(extra)} fazla katman).")
+
+
+def _safetensors(file):
+    data = Path(file).read_bytes()
+    n = int.from_bytes(data[:8], "little")
+    out = {}
+    for k, v in json.loads(data[8:8 + n]).items():
+        if k != "__metadata__":
+            a, b = v["data_offsets"]
+            out[k] = np.frombuffer(data[8 + n + a:8 + n + b], {"F32": "<f4", "I64": "<i8"}[v["dtype"]]).reshape(v["shape"]).copy()
+    return out
+
+
+def _outline(raw, work, e):
+    with zipfile.ZipFile(raw) as z:
+        for part in ("encoder", "decoder"):
+            name = next(n for n in z.namelist() if n.endswith(f"{part}.onnx"))
+            with z.open(name) as src, open(work / f"{part}.onnx", "wb") as dst:
+                shutil.copyfileobj(src, dst)

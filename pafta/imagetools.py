@@ -1,5 +1,5 @@
 """Görüntü araçlarının tanımları. Biçim rastertools.py ile aynıdır; "rasters" birden çok raster seçtirir."""
-from . import classtools, core, deep, imagery
+from . import classtools, core, deep, imagery, zoo
 
 R = ("r", "Görüntü", "raster", None)
 
@@ -25,6 +25,35 @@ def _object_check(v):
     out = core.Layer("Doğru, yanlış ve kaçan nesneler", marks)
     out.cat_field, out.cats, out.opacity = "durum", [["doğru", "#2e8b57"], ["yanlış", "#d7301f"], ["kaçan", "#e8a317"]], 0.6
     return [core.Layer("Nesne algılama doğruluğu", table), out]
+
+
+def _band_list(text):
+    try:
+        got = [int(b) for b in str(text).replace(";", ",").split(",") if b.strip()]
+    except ValueError:
+        raise core.PaftaError("Bant numaralarını virgülle yaz. Örnek: 1, 2, 3") from None
+    if len(got) != 3 or min(got) < 1:
+        raise core.PaftaError("Kırmızı, yeşil ve mavi için üç bant numarası yaz. Örnek: 1, 2, 3")
+    return got
+
+
+def _trees(v):
+    bands, crown = _band_list(v["bands"]), v["shape"] == "taç sınırı"
+    model = zoo.path("agac")
+    if crown:
+        zoo.path("sinir")      # eksikse uzun hesaptan önce söylensin
+    say = lambda t: core.progress[0](t)
+    got = deep.detect(v["r"], model, v["confidence"], "kutu", cell=v["cell"], area=v["area"], bands=bands, report=say)
+    if crown and len(got):
+        from . import outline
+        got, _ = outline.refine(v["r"], core.Layer("ağaçlar", got), bands=bands, report=say)
+    return _by_class(got, v["r"].name + " - ağaçlar")
+
+
+def _outlines(v):
+    from . import outline
+    got, lost = outline.refine(v["r"], v["v"], v["width"], _band_list(v["bands"]), lambda t: core.progress[0](t))
+    return core.Layer(v["v"].name + " - sınırlar" + (f" ({lost} nesne çıkarılamadı)" if lost else ""), got)
 
 
 _BANDS = [("blue", "Mavi bant no", "number", 1), ("green", "Yeşil bant no", "number", 2), ("red", "Kırmızı bant no", "number", 3),
@@ -98,6 +127,19 @@ TOOLS = {
     "pixels": ("Derin öğrenme", "Piksel sınıflandır", "Pafta'da eğitilen piksel modelini çalıştırır. Bantlar ve hücre boyutu modelden okunur.",
                [R, ("model", "Model dosyası", "open", "Pafta modeli (*.onnx)"), ("confidence", "En az güven (%)", "number", 0.0)],
                lambda v, p: deep.pixels(v["r"], p, v["model"], v["confidence"], report=lambda t: core.progress[0](t)), "derin", None),
+    "land": ("Derin öğrenme", "Hazır model: arazi örtüsü", "Örnek gerekmez. Renkli hava ya da drone görüntüsünden bina, yol, su, ağaç ve tarım dahil 15 sınıf çıkarır (IGN Fransa, FLAIR). "
+             "Model ilk kullanımda Görüntü > Hazır model kütüphanesi'nden indirilir.",
+             [R, ("bands", "Kırmızı, yeşil, mavi bantlar", "text", "1, 2, 3"), ("confidence", "En az güven (%)", "number", 0.0)],
+             lambda v, p: deep.pixels(v["r"], p, zoo.path("arazi"), v["confidence"], bands=_band_list(v["bands"]), report=lambda t: core.progress[0](t)), "arazi", None),
+    "trees": ("Derin öğrenme", "Hazır model: ağaç bul", "Örnek gerekmez. Renkli hava ya da drone görüntüsünde ağaçları tek tek bulur (Weecology, DeepForest). İstersen kutular ağacın gerçek sınırına çevrilir; "
+              "bunun için tıklayarak sınır modeli de inmiş olmalı.",
+              [R, ("bands", "Kırmızı, yeşil, mavi bantlar", "text", "1, 2, 3"), ("confidence", "En az güven (%, 0: 30)", "number", 0.0), ("area", "Çalışma alanı", "polygons", "Bütün görüntü"),
+               ("shape", "Sonuç", "choice", _choices(("kutu", "taç sınırı"))), ("cell", "Hücre (m, 0: 10 cm)", "number", 0.0)],
+              lambda v, p: _trees(v), None, None),
+    "outline": ("Derin öğrenme", "Hazır model: nesne sınırlarını çıkar", "Kutu, kaba alan ya da nokta katmanındaki her nesnenin sınırını görüntüden çıkarır (Meta, SAM 2.1). Öznitelikler korunur.",
+                [R, ("v", "Kutular, alanlar ya da noktalar", "vector", None), ("bands", "Kırmızı, yeşil, mavi bantlar", "text", "1, 2, 3"),
+                 ("width", "Noktalar için yaklaşık nesne boyu (m, 0: kendiliğinden)", "number", 0.0)],
+                lambda v, p: _outlines(v), None, None),
     "object_accuracy": ("Derin öğrenme", "Nesne algılama doğruluğu", "Bulunan nesneleri elle çizilmiş gerçeklerle eşler; kesinlik, duyarlılık, F1 ve ortalama kesinlik verir. "
                         "Gerçekler nokta ise içine düştüğü nesne doğru sayılır.",
                         [("v", "Bulunan nesneler", "polygons", None), ("truth", "Gerçek nesneler", "vector", None), ("found_field", "Bulunanın sınıfı", "field:v", "Hepsi tek sınıf"),
