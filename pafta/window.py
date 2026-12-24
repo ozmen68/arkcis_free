@@ -1388,7 +1388,7 @@ class MainWindow(QMainWindow):
             return
         path, chosen = QFileDialog.getSaveFileName(
             self, "Dışa aktar (seçim varsa yalnızca seçili kayıtlar)", f"{layer.name}.gpkg",
-            "GeoPackage (*.gpkg);;Shapefile (*.shp);;GeoJSON (*.geojson);;Dosya veritabanı (*.gdb);;CSV (*.csv)",
+            core.EXPORT_FILTER,
             options=QFileDialog.DontConfirmOverwrite)
         if not path:
             return

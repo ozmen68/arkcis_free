@@ -23,9 +23,14 @@ PALETTE = ["#2a78b5", "#e07b39", "#3f9b62", "#b5485d", "#7a62b3", "#b59a2a",
            "#2f9c9c", "#8c5a3c", "#d060a0", "#5b6b7a", "#7fae2e", "#4650a8"]
 RASTER_EXT = {".tif", ".tiff", ".img", ".jp2", ".vrt", ".asc", ".dem", ".hgt", ".png", ".jpg", ".jpeg"}
 CLOUD_EXT = {".las", ".laz"}
-VECTOR_EXT = {".shp", ".gpkg", ".geojson", ".json", ".kml", ".dxf", ".gml", ".fgb", ".csv", ".gdb", ".osm", ".pbf", ".las", ".laz"}
+VECTOR_EXT = {".shp", ".gpkg", ".geojson", ".json", ".kml", ".dxf", ".gml", ".fgb", ".csv", ".gdb", ".osm", ".pbf", ".las", ".laz",
+              ".xlsx", ".ods", ".gpx", ".tab", ".mif"}
 EXPORT_DRIVERS = {".gpkg": "GPKG", ".shp": "ESRI Shapefile", ".geojson": "GeoJSON", ".json": "GeoJSON",
-                  ".gdb": "OpenFileGDB", ".csv": "CSV"}
+                  ".gdb": "OpenFileGDB", ".csv": "CSV", ".xlsx": "XLSX", ".ods": "ODS", ".kml": "LIBKML", ".gml": "GML", ".dxf": "DXF",
+                  ".fgb": "FlatGeobuf", ".gpx": "GPX", ".tab": "MapInfo File"}
+SHEETS = (".csv", ".xlsx", ".ods")      # geometri taşımaz; nokta katmanında x ve y sütunu eklenir
+EXPORT_FILTER = ("GeoPackage (*.gpkg);;Shapefile (*.shp);;GeoJSON (*.geojson);;Dosya veritabanı (*.gdb);;Excel (*.xlsx);;CSV (*.csv);;Google Earth (*.kml);;"
+                 "AutoCAD (*.dxf);;GML (*.gml);;FlatGeobuf (*.fgb);;GPS (*.gpx);;MapInfo (*.tab);;OpenDocument tablosu (*.ods)")
 MAX_CATEGORIES = 30
 OTHER_COLOR = "#a0a0a0"
 DEFAULT_VIEW = (25.5, 35.6, 45.0, 42.3)  # Türkiye; dünya ölçekli çevrimiçi katmanların ilk görünümü
@@ -592,9 +597,23 @@ def export(gdf, path, layer_name=None, geom_type=None, replace=False, multi=Fals
         opts["layer"] = layer_name
     if ext == ".shp":
         opts["encoding"] = "UTF-8"
-    if ext in (".geojson", ".json") and data.crs and data.crs.to_epsg() != 4326:
+    if ext in (".geojson", ".json", ".kml", ".gpx") and data.crs and data.crs.to_epsg() != 4326:
         data = data.to_crs(4326)
-    if ext == ".csv" or (geom_type is None and data.geometry.isna().all()):
+    if ext == ".kml":       # Google Earth'ün gösterdiği ad
+        own = next((c for c in data.columns if str(c).lower() in ("ad", "adı", "isim", "name")), None)
+        if own is not None:
+            data = data.rename(columns={own: "Name"}) if str(own).lower() == "name" else data.assign(Name=data[own].astype("string"))
+    if ext == ".dxf":       # çizim biçimi öznitelik taşımaz
+        data = data[[data.geometry.name]]
+    if ext == ".gpx":
+        if not data.geom_type.dropna().isin(["Point", "LineString", "MultiLineString"]).all():
+            raise PaftaError("GPX yalnızca nokta ve çizgi taşır.")
+        data = data.explode(index_parts=False).rename(columns={c: "name" for c in data.columns if str(c).lower() in ("ad", "adı", "isim", "name")})
+        data = data[[c for c in ("name", data.geometry.name) if c in data]]
+    if ext in SHEETS and data.geom_type.dropna().eq("Point").all() and data.geometry.notna().any() and not {"x", "y", "boylam", "enlem"} & {str(c).lower() for c in data.columns}:
+        names = ("boylam", "enlem") if data.crs and data.crs.to_epsg() == 4326 else ("x", "y")
+        data = data.assign(**{names[0]: data.geometry.x, names[1]: data.geometry.y})
+    if ext in SHEETS or (geom_type is None and data.geometry.isna().all()):
         data = pd.DataFrame(data.drop(columns=data.geometry.name))
     elif data.geometry.isna().all():
         opts["geometry_type"] = ("Multi" if multi else "") + geom_type

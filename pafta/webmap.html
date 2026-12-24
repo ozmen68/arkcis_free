@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="Pafta">
+<title>__TITLE__</title>
+<style>
+:root{--ink:#1c2430;--soft:#5a6570;--line:#d9dfe4;--own:#17566b;--bg:#fff}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;font:14px/1.45 system-ui,"Segoe UI",Roboto,sans-serif;color:var(--ink)}
+body{display:flex;flex-direction:column;overflow:hidden}
+header{display:flex;gap:12px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+h1{font-size:16px;margin:0;flex:1 1 160px;overflow-wrap:anywhere}
+button,input{font:inherit;color:inherit}
+button{border:1px solid var(--line);background:#fff;border-radius:6px;padding:5px 10px;cursor:pointer}
+button:hover{border-color:var(--own)}
+button[aria-pressed=true]{background:var(--own);border-color:var(--own);color:#fff}
+input[type=search]{border:1px solid var(--line);border-radius:6px;padding:5px 10px;width:210px;max-width:100%}
+:focus-visible{outline:2px solid var(--own);outline-offset:1px}
+main{flex:1;position:relative;min-height:0;overflow:hidden}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas.busy{cursor:grabbing}canvas.measure{cursor:crosshair}
+.panel{position:absolute;background:var(--bg);border:1px solid var(--line);border-radius:8px;box-shadow:0 2px 10px #1c243022;overflow:auto}
+#layers{left:12px;top:12px;width:250px;max-width:calc(100% - 70px);max-height:calc(100% - 70px);padding:8px 12px}
+#layers[hidden],#card[hidden],#found[hidden]{display:none}
+#layers label{display:flex;gap:8px;align-items:center;font-weight:600;padding:4px 0;overflow-wrap:anywhere}
+#layers ul{list-style:none;margin:0 0 6px;padding:0 0 0 24px;color:var(--soft)}
+#layers li{display:flex;gap:8px;align-items:center;overflow-wrap:anywhere}
+.chip{width:14px;height:14px;flex:none;border-radius:3px}.chip.dot{border-radius:50%}.chip.line{height:3px}
+#zoom{right:12px;top:12px;display:flex;flex-direction:column;border:0;box-shadow:none;background:none;gap:4px}
+#zoom button{width:36px;height:36px;padding:0;font-size:18px;background:#fff}
+#card{right:60px;top:12px;width:300px;max-width:calc(100% - 80px);max-height:calc(100% - 60px);padding:10px 12px}
+#card h2{font-size:14px;margin:0 28px 6px 0;overflow-wrap:anywhere}
+#card .x{position:absolute;right:6px;top:6px;border:0;padding:2px 8px}
+#card table{border-collapse:collapse;width:100%}
+#card td{padding:3px 0;border-top:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+#card td:first-child{color:var(--soft);padding-right:10px;width:40%}
+#found{right:60px;top:12px;width:280px;max-width:calc(100% - 80px);max-height:60%;padding:4px}
+#found button{display:block;width:100%;text-align:left;border:0;border-radius:4px;overflow-wrap:anywhere}
+#found button:hover{background:#e6eff2}#found p{margin:6px 10px;color:var(--soft)}
+#scale{position:absolute;left:12px;bottom:10px;border:2px solid var(--ink);border-top:0;font-size:12px;text-align:center;background:#ffffffcc;padding:0 4px}
+#note{position:absolute;right:6px;bottom:4px;font-size:11px;background:#ffffffcc;padding:0 5px;color:var(--soft)}
+#tell{position:absolute;left:50%;bottom:36px;transform:translateX(-50%);background:var(--ink);color:#fff;border-radius:6px;padding:5px 12px}
+#tell:empty{display:none}
+</style>
+</head>
+<body>
+<header>
+<h1 id="title"></h1>
+<input type="search" id="find" placeholder="Kayıt ara" aria-label="Kayıt ara">
+<button id="toggle" aria-pressed="true">Katmanlar</button>
+<button id="ruler" aria-pressed="false">Uzunluk ölç</button>
+</header>
+<main>
+<canvas id="map" tabindex="0" aria-label="Harita. Ok tuşlarıyla kaydır, artı ve eksiyle yakınlaş"></canvas>
+<div id="layers" class="panel"></div>
+<div id="zoom" class="panel"><button id="in" aria-label="Yakınlaş">+</button><button id="out" aria-label="Uzaklaş">−</button><button id="all" aria-label="Tümünü göster" title="Tümünü göster">⤢</button></div>
+<div id="card" class="panel" hidden></div>
+<div id="found" class="panel" hidden></div>
+<div id="scale"></div><div id="note"></div><div id="tell" role="status"></div>
+</main>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent), $ = id => document.getElementById(id);
+const cv = $("map"), g = cv.getContext("2d"), WORLD = 20037508.342789244, tiles = new Map();
+let W = 0, H = 0, cx = 0, cy = 0, res = 1, picked = null, line = null, queued = false;
+const add = (tag, parent, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; parent.append(e); return e; };
+const sx = x => (x - cx) / res + W / 2, sy = y => (cy - y) / res + H / 2, mx = x => cx + (x - W / 2) * res, my = y => cy - (y - H / 2) * res;
+const num = (v, d) => v.toLocaleString("tr-TR", {maximumFractionDigits: d});
+
+document.title = D.title; $("title").textContent = D.title;
+for (const l of D.layers) {
+  l.on = l.visible;
+  if (l.image) { l.img = new Image(); l.img.onload = draw; l.img.src = l.image; }
+  for (const f of l.feats || []) {
+    const b = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const r of f.c) for (let i = 0; i < r.length; i += 2) { r[i] += D.origin[0]; r[i + 1] += D.origin[1];
+      if (r[i] < b[0]) b[0] = r[i]; if (r[i] > b[2]) b[2] = r[i]; if (r[i + 1] < b[1]) b[1] = r[i + 1]; if (r[i + 1] > b[3]) b[3] = r[i + 1]; }
+    f.b = b;
+  }
+}
+
+function fit(b, room = 1.08) {
+  cx = (b[0] + b[2]) / 2; cy = (b[1] + b[3]) / 2;
+  res = Math.max((b[2] - b[0]) / W, (b[3] - b[1]) / H, 0.02) * room; draw();
+}
+function draw() { if (!queued) { queued = true; requestAnimationFrame(paint); } }
+
+function base() {
+  if (!D.base) return;
+  const z = Math.max(0, Math.min(D.base.zmax, Math.round(Math.log2(2 * WORLD / 256 / res)))), n = 2 ** z, size = 2 * WORLD / n, px = size / res;
+  const x0 = Math.floor((mx(0) + WORLD) / size), x1 = Math.floor((mx(W) + WORLD) / size);
+  const y0 = Math.max(0, Math.floor((WORLD - my(0)) / size)), y1 = Math.min(n - 1, Math.floor((WORLD - my(H)) / size));
+  if ((x1 - x0 + 1) * (y1 - y0 + 1) > 400) return;
+  for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+    const url = D.base.url.replace("{z}", z).replace("{x}", ((x % n) + n) % n).replace("{y}", y);
+    let t = tiles.get(url);
+    if (!t) { t = new Image(); t.onload = draw; t.src = url; tiles.set(url, t); if (tiles.size > 600) tiles.delete(tiles.keys().next().value); }
+    if (t.complete && t.naturalWidth) g.drawImage(t, sx(x * size - WORLD), sy(WORLD - y * size), px + .5, px + .5);
+  }
+}
+
+function shape(f) {
+  g.beginPath();
+  for (const r of f.c) {
+    let px = NaN, py = NaN;
+    for (let i = 0; i < r.length; i += 2) {
+      const x = sx(r[i]), y = sy(r[i + 1]);
+      if (i && i < r.length - 2 && Math.abs(x - px) < .7 && Math.abs(y - py) < .7) continue;
+      i ? g.lineTo(x, y) : g.moveTo(x, y); px = x; py = y;
+    }
+    if (f.t === 2) g.closePath();
+  }
+}
+const seen = f => !(f.b[2] < mx(-20) || f.b[0] > mx(W + 20) || f.b[3] < my(H + 20) || f.b[1] > my(-20));
+const inScale = l => { const s = res / 0.00028 * Math.cos(2 * Math.atan(Math.exp(cy / 6378137)) - Math.PI / 2); return !(l.far && s > l.far) && !(l.near && s < l.near); };
+
+function one(l, f, hot) {
+  const c = hot ? "#00c8e6" : l.colors[f.k];
+  if (f.t === 0) {
+    const r = (f.s || l.size) / 2 + (hot ? 2 : 0);
+    g.beginPath();
+    for (const p of f.c) for (let i = 0; i < p.length; i += 2) { const x = sx(p[i]), y = sy(p[i + 1]); g.moveTo(x + r, y); g.arc(x, y, r, 0, 7); }
+    g.fillStyle = c; g.fill(); g.strokeStyle = "#fff"; g.lineWidth = 1; g.stroke();
+  } else {
+    shape(f);
+    if (f.t === 2) { g.globalAlpha = l.opacity * (hot ? .5 : l.fill); g.fillStyle = c; g.fill("evenodd"); g.globalAlpha = l.opacity; }
+    const w = f.t === 1 ? (f.s ? f.s / 5 : l.width + 1) : l.width;
+    if (w || hot) { g.strokeStyle = c; g.lineWidth = Math.max(w, .5) + (hot ? 2 : 0); g.setLineDash(l.dash || []); g.stroke(); g.setLineDash([]); }
+  }
+}
+
+function paint() {
+  queued = false;
+  const k = devicePixelRatio || 1;
+  if (cv.width !== Math.round(W * k) || cv.height !== Math.round(H * k)) { cv.width = Math.round(W * k); cv.height = Math.round(H * k); }
+  g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, W, H); g.fillStyle = "#fff"; g.fillRect(0, 0, W, H); g.lineJoin = "round";
+  base();
+  const labels = [];
+  for (const l of [...D.layers].reverse()) {
+    if (!l.on || !inScale(l)) continue;
+    g.globalAlpha = l.opacity;
+    if (l.img) { if (l.img.complete && l.img.naturalWidth) g.drawImage(l.img, sx(l.box[0]), sy(l.box[3]), (l.box[2] - l.box[0]) / res, (l.box[3] - l.box[1]) / res); }
+    else for (const f of l.feats) if (seen(f)) { one(l, f, false); if (f.l) labels.push([l, f]); }
+    g.globalAlpha = 1;
+  }
+  if (picked) { g.globalAlpha = picked[0].opacity; one(...picked, true); g.globalAlpha = 1; }
+  const used = [];
+  g.textAlign = "center"; g.textBaseline = "middle";
+  for (const [l, f] of labels.reverse().slice(0, 4000)) {
+    if (used.length > 400) break;
+    const x = sx(f.a ? f.a[0] + D.origin[0] : (f.b[0] + f.b[2]) / 2), y = sy(f.a ? f.a[1] + D.origin[1] : (f.b[1] + f.b[3]) / 2) - (f.t === 0 ? (f.s || l.size) / 2 + l.labelSize * .7 : 0);
+    g.font = `${l.labelSize}px system-ui,sans-serif`;
+    const w = g.measureText(f.l).width / 2 + 2, h = l.labelSize * .65;
+    if (x < 0 || x > W || y < 0 || y > H || used.some(u => x - w < u[2] && x + w > u[0] && y - h < u[3] && y + h > u[1])) continue;
+    used.push([x - w, y - h, x + w, y + h]);
+    g.strokeStyle = "#fff"; g.lineWidth = 3; g.strokeText(f.l, x, y); g.fillStyle = l.labelColor; g.fillText(f.l, x, y);
+  }
+  if (line && line.length) {
+    g.strokeStyle = "#17566b"; g.lineWidth = 2.5; g.beginPath(); line.forEach((p, i) => i ? g.lineTo(sx(p[0]), sy(p[1])) : g.moveTo(sx(p[0]), sy(p[1]))); g.stroke();
+    g.fillStyle = "#17566b"; for (const p of line) { g.beginPath(); g.arc(sx(p[0]), sy(p[1]), 4, 0, 7); g.fill(); }
+  }
+  const lat = 2 * Math.atan(Math.exp(cy / 6378137)) - Math.PI / 2, metres = res * Math.cos(lat) * 110, ten = 10 ** Math.floor(Math.log10(metres));
+  const nice = [5, 2, 1].find(q => q * ten <= metres) * ten;
+  $("scale").style.width = nice / res / Math.cos(lat) + "px"; $("scale").textContent = nice >= 1000 ? num(nice / 1000, 0) + " km" : num(nice, 2) + " m";
+}
+
+function hit(x, y) {
+  const X = mx(x), Y = my(y);
+  for (const l of D.layers) {
+    if (!l.on || !l.feats || !inScale(l)) continue;
+    for (let n = l.feats.length - 1; n >= 0; n--) {
+      const f = l.feats[n], near = (f.t === 0 ? (f.s || l.size) / 2 + 4 : 6) * res;
+      if (X < f.b[0] - near || X > f.b[2] + near || Y < f.b[1] - near || Y > f.b[3] + near) continue;
+      let inside = false;
+      for (const r of f.c) for (let i = 0; i < r.length; i += 2) {
+        if (f.t === 0) { if (Math.hypot(r[i] - X, r[i + 1] - Y) < near) return [l, f]; continue; }
+        const j = i ? i - 2 : (f.t === 2 ? r.length - 2 : -1);
+        if (j < 0) continue;
+        const ax = r[j], ay = r[j + 1], bx = r[i], by = r[i + 1];
+        if (f.t === 2) { if ((ay > Y) !== (by > Y) && X < (bx - ax) * (Y - ay) / (by - ay) + ax) inside = !inside; }
+        else { const dx = bx - ax, dy = by - ay, t = Math.max(0, Math.min(1, ((X - ax) * dx + (Y - ay) * dy) / (dx * dx + dy * dy || 1))); if (Math.hypot(ax + t * dx - X, ay + t * dy - Y) < near) return [l, f]; }
+      }
+      if (inside) return [l, f];
+    }
+  }
+  return null;
+}
+function show(what) {
+  picked = what; const card = $("card"); card.replaceChildren(); card.hidden = !what; $("found").hidden = true;
+  if (what) {
+    const [l, f] = what;
+    const close = add("button", card, "×", "x"); close.setAttribute("aria-label", "Kapat"); close.onclick = () => show(null);
+    add("h2", card, l.name); const t = add("table", card);
+    l.fields.forEach((name, i) => { const tr = add("tr", t); add("td", tr, name); const v = f.p[i], td = add("td", tr);
+      if (typeof v === "string" && /^https?:\/\//.test(v)) { const a = add("a", td, v); a.href = v; a.target = "_blank"; a.rel = "noopener noreferrer"; }
+      else td.textContent = v == null ? "" : typeof v === "number" ? num(v, 6) : v; });
+  }
+  draw();
+}
+
+const panel = $("layers");
+for (const l of D.layers) {
+  const lab = add("label", panel), c = add("input", lab); c.type = "checkbox"; c.checked = l.on; c.onchange = () => { l.on = c.checked; draw(); };
+  const kind = l.shape === 0 ? "chip dot" : l.shape === 1 ? "chip line" : "chip";
+  if (!l.legend.length && l.colors) add("span", lab, null, kind).style.background = l.colors[0];
+  add("span", lab, l.name);
+  if (l.legend.length) { const ul = add("ul", panel); for (const [n, col] of l.legend) { const li = add("li", ul); add("span", li, null, kind).style.background = col; add("span", li, n); } }
+}
+$("note").textContent = [D.base && D.base.note, ...D.notes].filter(Boolean).join(" · "); if (!$("note").textContent) $("note").remove();
+$("toggle").onclick = e => { panel.hidden = !panel.hidden; e.currentTarget.setAttribute("aria-pressed", !panel.hidden); };
+$("ruler").onclick = e => { line = line ? null : []; e.currentTarget.setAttribute("aria-pressed", !!line); cv.classList.toggle("measure", !!line); $("tell").textContent = line ? "Ölçmek için haritaya tıkla" : ""; draw(); };
+const zoom = (k, x = W / 2, y = H / 2) => { const X = mx(x), Y = my(y); res = Math.max(.005, Math.min(160000, res * k)); cx = X - (x - W / 2) * res; cy = Y + (y - H / 2) * res; draw(); };
+$("in").onclick = () => zoom(.5); $("out").onclick = () => zoom(2); $("all").onclick = () => fit(D.extent, 1);
+
+const lower = s => String(s).toLocaleLowerCase("tr-TR");
+$("find").oninput = e => {
+  const q = lower(e.target.value.trim()), box = $("found"); box.replaceChildren(); box.hidden = !q; if (!q) return;
+  $("card").hidden = true; let n = 0;
+  search: for (const l of D.layers) for (const f of l.feats || []) {
+    const v = f.p.find(v => v != null && lower(v).includes(q)); if (v === undefined) continue;
+    add("button", box, `${v} (${l.name})`).onclick = () => { l.on = true; panel.querySelectorAll("input")[D.layers.indexOf(l)].checked = true;
+      const w = Math.max(f.b[2] - f.b[0], f.b[3] - f.b[1], 400); fit([f.b[0] - w * .3, f.b[1] - w * .3, f.b[2] + w * .3, f.b[3] + w * .3]); show([l, f]); };
+    if (++n === 50) break search;
+  }
+  if (!n) add("p", box, "Kayıt bulunamadı.");
+};
+
+const down = new Map(); let moved = 0, gap = 0;
+cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); down.set(e.pointerId, [e.offsetX, e.offsetY]); if (down.size === 1) moved = 0; gap = 0; cv.classList.add("busy"); };
+cv.onpointermove = e => {
+  const p = down.get(e.pointerId);
+  if (!p) return;
+  const dx = e.offsetX - p[0], dy = e.offsetY - p[1]; moved += Math.abs(dx) + Math.abs(dy);
+  cx -= dx * res / down.size; cy += dy * res / down.size; down.set(e.pointerId, [e.offsetX, e.offsetY]);
+  if (down.size === 2) { const [a, b] = [...down.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (gap && d) zoom(gap / d, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); gap = d; }
+  draw();
+};
+cv.onpointerup = e => {
+  const alone = down.size === 1; down.delete(e.pointerId); gap = 0; if (!down.size) cv.classList.remove("busy");
+  if (!alone || moved > 6) return;
+  if (line) {
+    line.push([mx(e.offsetX), my(e.offsetY)]); let sum = 0; const rad = Math.PI / 180, ll = p => [p[0] / 6378137, 2 * Math.atan(Math.exp(p[1] / 6378137)) - Math.PI / 2];
+    for (let i = 1; i < line.length; i++) { const [a, b] = ll(line[i - 1]), [c, d] = ll(line[i]); sum += 2 * 6371008.8 * Math.asin(Math.sqrt(Math.sin((d - b) / 2) ** 2 + Math.cos(b) * Math.cos(d) * Math.sin((c - a) / 2) ** 2)); }
+    $("tell").textContent = sum >= 1000 ? num(sum / 1000, 3) + " km" : num(sum, 1) + " m"; return draw();
+  }
+  show(hit(e.offsetX, e.offsetY));
+};
+cv.onpointercancel = e => { down.delete(e.pointerId); gap = 0; cv.classList.remove("busy"); };
+cv.addEventListener("wheel", e => { e.preventDefault(); zoom(Math.exp(Math.max(-1, Math.min(1, e.deltaY / 240))), e.offsetX, e.offsetY); }, {passive: false});
+cv.onkeydown = e => { const s = 80 * res, k = {ArrowLeft: [-s, 0], ArrowRight: [s, 0], ArrowUp: [0, s], ArrowDown: [0, -s]}[e.key];
+  if (k) { cx += k[0]; cy += k[1]; draw(); e.preventDefault(); } else if (e.key === "+") zoom(.5); else if (e.key === "-") zoom(2); else if (e.key === "Escape") show(null); };
+let first = true;
+new ResizeObserver(() => { W = cv.clientWidth; H = cv.clientHeight; if (first && W && H) { first = false; if (innerWidth < 700) $("toggle").click(); fit(D.extent, 1); } else draw(); }).observe(cv);
+</script>
+</body>
+</html>

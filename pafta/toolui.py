@@ -13,9 +13,9 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QHBoxLayo
 from . import core, nettools, script, tools
 from .widgets import FormDialog
 
-VECTOR_FILTER = "GeoPackage (*.gpkg);;Shapefile (*.shp);;GeoJSON (*.geojson);;Dosya veritabanı (*.gdb);;CSV (*.csv)"
+VECTOR_FILTER = core.EXPORT_FILTER
 CLOUD_FILTER = "Sıkıştırılmış nokta bulutu (*.laz);;Nokta bulutu (*.las)"
-DATA_FILTER = "Veri (*.las *.laz *.shp *.gpkg *.geojson *.json *.kml *.gml *.dxf *.csv *.tif *.tiff *.img *.asc *.vrt);;Tüm dosyalar (*)"
+DATA_FILTER = "Veri (*.las *.laz *.shp *.gpkg *.geojson *.json *.kml *.gml *.dxf *.csv *.xlsx *.gpx *.tif *.tiff *.img *.asc *.vrt);;Tüm dosyalar (*)"
 
 
 class ToolForm(FormDialog):
