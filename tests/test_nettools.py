@@ -5,6 +5,7 @@ import pytest
 import shapely
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 from shapely.geometry import Point
 
 from pafta import core, nettools, tools
@@ -80,6 +81,23 @@ def test_values_and_selection(data):
         tools.execute("net_geocode", ARGS["geocode"] | {"a": data["tablo"], "ref": data["yol"], "lt": None})
 
 
+@pytest.fixture
+def big_text():
+    old = QApplication.font()
+    big = QApplication.font()
+    big.setPointSize(18)
+    QApplication.setFont(big)
+    yield
+    QApplication.setFont(old)
+
+
+def test_route_panel_never_squeezes_the_map(big_text, win):  # noqa: F811
+    win.resize(1200, 800)
+    win.modes["route"].trigger()
+    QTest.qWait(50)
+    assert win.docks["Rota"].width() <= 340
+
+
 @pytest.mark.parametrize("size", [(1200, 800), (900, 600)])
 def test_route_panel_by_clicking(win, data, size):  # noqa: F811
     r = win.route
@@ -88,7 +106,7 @@ def test_route_panel_by_clicking(win, data, size):  # noqa: F811
     win.resize(*size)
     win.modes["route"].trigger()
     QTest.qWait(50)
-    assert win.canvas.width() >= size[0] - 700          # panel haritayı ezmez
+    assert win.docks["Rota"].width() <= 340
     win.zoom_all()
     assert win.docks["Rota"].isVisible() and r.add.isChecked() and r.layer() is data["yol"]
     assert r.fields["name"].currentData() == "ad"

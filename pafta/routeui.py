@@ -45,9 +45,9 @@ class RoutePanel(QWidget):
         self.stops = QListWidget()
         self.stops.setDragDropMode(QAbstractItemView.InternalMove)
         self.text = QTextBrowser()
-        self.add = QPushButton("Haritaya tıklayarak durak ekle", checkable=True)
+        self.add = QPushButton("Haritada durak ekle", checkable=True)
         self.add.clicked.connect(lambda _=False: self.pick.emit(self.add.isChecked()))
-        form = QFormLayout()
+        form = QFormLayout(rowWrapPolicy=QFormLayout.WrapLongRows)
         for label, w in (("Yol katmanı", self.roads), ("Ölçüt", self.cost), ("Hız alanı", self.fields["speed"]),
                          ("Hız boşsa (km/sa)", self.default), ("Tek yön alanı", self.fields["oneway"]), ("Yol adı", self.fields["name"]),
                          ("Sıra", self.order), ("", self.crossing)):

@@ -12,7 +12,7 @@ from PySide6.QtCore import QCoreApplication, QObject, QRunnable, QSettings, QSiz
 from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QFileDialog, QInputDialog, QLabel,
                                QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressDialog,
-                               QTabBar, QTextBrowser, QToolBar, QVBoxLayout, QWidget)
+                               QScrollArea, QTabBar, QTextBrowser, QToolBar, QVBoxLayout, QWidget)
 from html import escape
 
 from . import __version__, core, edit, gdb, imagery, online, osm, postgis, render, topology
@@ -140,6 +140,8 @@ class MainWindow(QMainWindow):
         self.python = PythonPanel(lambda: self.layers, self.add_layers, self.folder)
         self.python.busy.connect(self._script_busy)
         self.route = RoutePanel(self)
+        scroll = QScrollArea(widgetResizable=True, frameShape=QScrollArea.NoFrame)      # yazı tipi büyükse panel haritayı itmez, kayar
+        scroll.setWidget(self.route)
         self.route.pick.connect(lambda on: self.modes["route" if on else "pan"].trigger())
         self.canvas.stopAdded.connect(self.route.add_stop)
         self.canvas.modeChanged.connect(lambda mode: self.route.add.setChecked(mode == "route"))
@@ -149,7 +151,7 @@ class MainWindow(QMainWindow):
                                     ("Nesne bilgisi", self.info, Qt.RightDockWidgetArea),
                                     ("Araç kutusu", self.toolbox, Qt.RightDockWidgetArea),
                                     ("İşlem geçmişi", self.log, Qt.RightDockWidgetArea),
-                                    ("Rota", self.route, Qt.RightDockWidgetArea),
+                                    ("Rota", scroll, Qt.RightDockWidgetArea),
                                     ("Python", self.python, Qt.BottomDockWidgetArea)):
             dock = QDockWidget(title, self)
             dock.setObjectName(title)
