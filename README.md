@@ -4,7 +4,7 @@ Windows için bağımsız, Türkçe masaüstü CBS uygulaması. ArcGIS Pro gerek
 
 Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarımı içermez.
 
-## Sürüm 0.4
+## Sürüm 0.5
 
 - **Veri:** `.gdb`, Shapefile, GeoPackage, GeoJSON, KML, DXF, GML, CSV ve GeoTIFF açar. `.gdb`, Shapefile, GeoPackage, GeoJSON ve CSV olarak kaydeder.
 - **Harita:** bir projede birden çok harita, gezinme, ölçek, koordinat dönüşümü, uzunluk ve alan ölçümü. Çizim arka planda yapılır; çok büyük görüntülerin yalnızca ekrandaki kısmı okunur.
@@ -17,6 +17,7 @@ Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarım
 - **PostGIS:** tablo açma ve yükleme, çok kullanıcılı düzenleme, çakışma çözme, sürüm oluşturma ve ana tabloya aktarma. Parola diske yazılmaz.
 - **Veri kuralları:** değer listeleri, ilişkiler ve 12 topoloji kuralı; geçersiz geometri, yineleme, örtüşme ve boşlukları kendiliğinden düzeltme.
 - **Analiz:** tampon, kes, kesişim, birleşim, fark, kaynaştır, konuma göre birleştir ve diğerleri (11 araç).
+- **Raster ve arazi:** 22 araç. Raster hesaplayıcı, yeniden sınıflandırma, komşuluk ve bölge istatistiği; eğim, bakı, gölgeli kabartma, eğrilik, eş yükselti; çukur doldurma, akış yönü ve birikimi, akarsu ağı, havza; enterpolasyon, yoğunluk, uzaklık, maliyet uzaklığı ve en ucuz yol; kesme ve dönüştürme.
 - **Çıktı:** PDF ya da PNG.
 
 ### Düzenlemeler nereye kaydedilir?
@@ -49,6 +50,7 @@ Testler: `pip install pytest`, ardından `python -m pytest`. PostGIS testleri i�
 - `pafta/gdb.py`, `pafta/rowsave.py`: veritabanı kuralları ve kayıt bazında yazma
 - `pafta/postgis.py`: PostGIS bağlantısı, çakışma denetimi ve sürümler
 - `pafta/topology.py`: topoloji kuralları ve düzeltme
+- `pafta/raster.py`, `pafta/rastertools.py`: raster hesapları ve Raster menüsündeki araçlar
 - `pafta/render.py`: harita çizimi
 - `pafta/symbology.py`: sınıflandırma ve renk rampaları
 - `pafta/online.py`: XYZ, WMS, WMTS, WFS

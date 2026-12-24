@@ -15,6 +15,7 @@ from html import escape
 
 from . import __version__, core, edit, gdb, online, postgis, render, topology
 from . import layout as lay
+from . import rastertools
 from .layoutui import LayoutWindow
 from .widgets import AttributeTable, DomainDialog, FormDialog, MapCanvas, StyleDialog, TopologyDialog
 
@@ -232,6 +233,13 @@ class MainWindow(QMainWindow):
         m = self.menuBar().addMenu("Analiz")
         for key, (title, *_rest) in TOOLS.items():
             act(m, title + "…", lambda k=key: self.run_tool(k))
+
+        m = self.menuBar().addMenu("Raster")
+        groups = {}
+        for key, (group, title, *_rest) in rastertools.TOOLS.items():
+            if group not in groups:
+                groups[group] = m.addMenu(group)
+            act(groups[group], title + "…", lambda k=key: self.run_raster_tool(k))
 
         m = self.menuBar().addMenu("Harita")
         act(m, "Yeni harita…", self.new_map)
@@ -1385,6 +1393,84 @@ class MainWindow(QMainWindow):
         inputs = {k: (x.subset().copy() if isinstance(x, core.Layer) else x) for k, x in v.items()}
         return self.run(f"{title} çalışıyor…", lambda: fn(**inputs), lambda r: self.add_layers([core.Layer(name, r)]))
 
+    def run_raster_tool(self, key):
+        _, title, note, spec, _, suffix, _ = rastertools.TOOLS[key]
+        rasters = [l for l in self.layers if l.raster and not l.online]
+        vectors = [l for l in self.layers if l.kind == "vector"]
+        shape = {"points": "Nokta", "polygons": "Alan"}
+        cur = self.current()
+        fields, linked = [], None
+        for k, label, kind, arg in spec:
+            if kind in ("raster", "vector", *shape):
+                pool = rasters if kind == "raster" else [v for v in vectors if kind == "vector" or v.geometry_name() == shape[kind]]
+                if not pool and not arg:
+                    what = {"raster": "bir raster", "vector": "bir vektör", "points": "bir nokta", "polygons": "bir alan"}[kind]
+                    return self.error(f"“{title}” için haritada {what} katmanı olmalı.")
+                items = [(l.name, l) for l in sorted(pool, key=lambda l: l is not cur)]
+                fields.append((k, label, "choice", ([(arg, None)] if arg else []) + items))
+            elif kind == "fieldof":
+                linked = (k, arg)
+                fields.append((k, label, "choice", []))
+            elif kind == "cell":
+                fields.append((k, label, "number", 1.0))
+            elif kind == "formula":
+                if not rasters:
+                    return self.error("Raster hesaplayıcı için haritada bir raster katmanı olmalı.")
+                names = ", ".join(f"[{l.name}]" for l in rasters)
+                note = (f"Kullanılabilir rasterler: {names}\nİkinci bant için [ad@2] yaz. İşlevler: if(koşul, a, b), "
+                        "isnull(a), nvl(a, b), abs, sqrt, min, max, ln, sin. Örnek: if([ad] > 100, 1, 0)")
+                fields.append((k, label, "lines", f"[{rasters[0].name}] * 1"))
+            else:
+                fields.append((k, label, kind, arg))
+        if suffix:
+            near = [l for l in ([cur] if cur in rasters else []) + rasters]
+            folder = Path(near[0].raster).parent if near and any(f[2] in ("raster", "formula") for f in spec) else (
+                Path(self.project_path).parent if self.project_path else Path.home())
+            first = next((f[3][-1 if f[0] == "t" else 0][1] for f in fields if f[2] == "choice" and f[0] in "rv" and f[3]), None)
+            stem = "".join(c if c.isalnum() or c in "-_" else "_" for c in first.name) + "_" if first else ""
+            fields.append(("path", "Çıktı dosyası", "save", (rastertools.free_path(folder, stem + suffix), "GeoTIFF (*.tif)")))
+        if any(f[2] in ("vector", *shape) for f in spec):
+            note += " Seçim varsa yalnızca seçili nesneler kullanılır."
+        dlg = FormDialog(self, title, fields, note.strip())
+
+        def refill():
+            layer = dlg.widgets["v"].currentData()
+            if linked:
+                w = dlg.widgets[linked[0]]
+                w.clear()
+                if linked[1]:
+                    w.addItem(linked[1], None)
+                for f in layer.fields:
+                    if core.is_number(layer.gdf[f]):
+                        w.addItem(str(f), f)
+            if "cell" in dlg.widgets and len(layer.gdf):
+                b = layer.gdf.total_bounds
+                side = max(b[2] - b[0], b[3] - b[1])
+                if np.isfinite(side) and side > 0:
+                    dlg.widgets["cell"].setValue(core.round_step(side / 250))
+        if "v" in dlg.widgets and (linked or "cell" in dlg.widgets):
+            dlg.widgets["v"].currentIndexChanged.connect(refill)
+            refill()
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        v = dlg.values()
+        if linked and not linked[1] and v[linked[0]] is None:
+            return self.error("Bu katmanda sayısal alan yok.")
+        path = v.pop("path", None)
+        if suffix:
+            if not path:
+                return self.error("Çıktı dosyasını seç.")
+            if not path.lower().endswith((".tif", ".tiff")):
+                path += ".tif"
+            if any(l.raster and not l.online and Path(l.raster).resolve() == Path(path).resolve() for l in self.all_layers()):
+                return self.error("Bu dosya projede açık bir katman. Başka bir ad seç.")
+            if Path(path).exists() and dlg.widgets["path"].confirmed != path and QMessageBox.question(
+                    self, "Pafta", f"{Path(path).name} zaten var. Üzerine yazılsın mı?") != QMessageBox.Yes:
+                return None
+        if key == "calculate":
+            v["rasters"] = rasters
+        return self.run(f"{title} çalışıyor…", lambda: rastertools.execute(key, v, path), self.add_layers)
+
     # --- görünüm
     def zoom_all(self):
         layers = [l for l in self.layers if not l.online] or self.layers
@@ -1687,6 +1773,17 @@ def self_test():
         page["series"] = {"layer": layer.name, "field": "ad", "margin": 10}
         assert lay.export(page, str(tmp / "s.pdf"), win.layers, win.crs) == []
         assert (tmp / "s.pdf").stat().st_size > 5000
+        plane = np.add.outer(np.arange(20.0), np.arange(20.0))
+        with rasterio.open(tmp / "t.tif", "r+") as dst:
+            dst.write(plane.astype("float32"), 1)
+        dem, spots = core.open_raster(tmp / "t.tif"), core.Layer("n", core.centroid(core.buffer(data, 10)))
+        for key, values in {"slope": {"unit": "derece", "z": 1.0}, "accumulation": {}, "contours": {"interval": 5.0, "base": 0.0, "smooth": 1.0},
+                            "cost": {"v": spots, "t": spots}, "distance": {"v": spots, "cell": 10.0, "margin": 50.0}}.items():
+            assert rastertools.execute(key, {"r": dem, **values}, str(tmp / f"{key}.tif"))
+        pts = data.sample(4, replace=True).reset_index(drop=True).set_geometry(shapely.points([5e5, 5e5, 5e5 + 90, 5e5 + 80], [44e5, 44e5 + 90, 44e5, 44e5 + 80]), crs=5254)
+        for method in rastertools.raster.INTERPOLATION:
+            rastertools.raster.interpolate(core.Layer("p", pts), tmp / "i.tif", "n", 10.0, method)
+        rastertools.raster.density(core.Layer("p", pts), tmp / "y.tif", 10.0, 50.0)
         import psycopg
         assert psycopg.pq.__impl__ == "binary"
         win.canvas.stop()

@@ -425,6 +425,16 @@ def _points_from_table(df):
     return gpd.GeoDataFrame(df, geometry=gpd.GeoSeries([None] * len(df), index=df.index))
 
 
+def is_number(values):
+    return pd.api.types.is_numeric_dtype(values.dtype) and not pd.api.types.is_bool_dtype(values.dtype)
+
+
+def round_step(value):
+    """1, 2 ya da 5 ile başlayan yakın yuvarlak sayı (değeri aşmaz)."""
+    ten = 10.0 ** np.floor(np.log10(value))
+    return float(max(k for k in (1, 2, 5) if k * ten <= value * (1 + 1e-9)) * ten)
+
+
 def open_raster(path) -> Layer:
     try:
         with rasterio.open(path):

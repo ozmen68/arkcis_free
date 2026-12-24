@@ -7,7 +7,7 @@ from pyproj import Geod, Transformer
 from PySide6.QtCore import QAbstractTableModel, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, QRectF, QRunnable, QObject, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-                               QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QStyledItemDelegate, QTableView, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+                               QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QStyledItemDelegate, QTableView, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from . import core, edit, gdb, render, symbology, topology
 
@@ -593,6 +593,39 @@ class ColorButton(QPushButton):
             self.set(c.name())
 
 
+class NumberBox(QDoubleSpinBox):
+    """Derece cinsinden küçük değerleri de alan, sondaki sıfırları göstermeyen sayı kutusu."""
+
+    def __init__(self, value):
+        super().__init__(decimals=8, minimum=-1e12, maximum=1e12, value=value)
+
+    def textFromValue(self, value):
+        text = super().textFromValue(value)
+        point = self.locale().decimalPoint()
+        return text.rstrip("0").rstrip(point) if point in text else text
+
+
+class SaveBox(QWidget):
+    """Dosya yolu ve “Gözat” düğmesi."""
+
+    def __init__(self, path, pattern):
+        super().__init__()
+        self.edit, self.pattern = QLineEdit(path), pattern
+        self.confirmed = None
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.edit)
+        button = QPushButton("Gözat…", clicked=self.browse)
+        button.setAutoDefault(False)
+        row.addWidget(button)
+
+    def browse(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Çıktı dosyası", self.edit.text(), self.pattern)
+        if path:
+            self.edit.setText(path)
+            self.confirmed = path  # üzerine yazma sorusunu dosya penceresi sordu
+
+
 class FormDialog(QDialog):
     """Alan tanımlarından form kurar: (anahtar, etiket, tür, seçenekler/varsayılan)."""
 
@@ -608,13 +641,15 @@ class FormDialog(QDialog):
                 for text, data in arg:
                     w.addItem(text, data)
             elif kind == "number":
-                w = QDoubleSpinBox(decimals=3, minimum=-1e9, maximum=1e9, value=arg)
+                w = NumberBox(arg)
             elif kind == "check":
                 w = QCheckBox(checked=arg)
             elif kind == "password":
                 w = QLineEdit(echoMode=QLineEdit.Password)
             elif kind == "color":
                 w = ColorButton(arg)
+            elif kind == "save":
+                w = SaveBox(*arg)
             elif kind == "lines":
                 w = QPlainTextEdit(arg)
                 w.setMaximumHeight(90)
@@ -647,6 +682,8 @@ class FormDialog(QDialog):
                 out[key] = w.color
             elif isinstance(w, QPlainTextEdit):
                 out[key] = w.toPlainText()
+            elif isinstance(w, SaveBox):
+                out[key] = w.edit.text().strip()
             else:
                 out[key] = w.text()
         return out

@@ -46,7 +46,7 @@ jobs:
         run: >
           pyinstaller --noconfirm --windowed --name Pafta
           --collect-all pyogrio --collect-all rasterio --collect-all pyproj --collect-all shapely
-          --collect-all psycopg --collect-all psycopg_binary
+          --collect-all psycopg --collect-all psycopg_binary --collect-submodules scipy --collect-submodules skimage.morphology --collect-data skimage
           pafta_baslat.py
       - name: Paketi dene
         shell: pwsh
