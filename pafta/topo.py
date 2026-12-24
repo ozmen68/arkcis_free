@@ -8,6 +8,8 @@ import geopandas as gpd
 import numpy as np
 import shapely
 from pyproj import CRS, Transformer
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 
 from .core import PaftaError
 from .network import work_crs
@@ -243,7 +245,12 @@ def buildings(gdf, near=10.0, least=25.0, tolerance=1.0):
     if not np.isin(shapely.get_type_id(geo), (3, 6)).all() or not len(geo):
         raise PaftaError("Bina genelleştirme alan katmanı ister.")
     half = near / 2 + 1e-6
-    big = shapely.union_all(shapely.buffer(geo, half, join_style="mitre", mitre_limit=2))
+    # Yakın binalar kümelenir, her küme ayrı birleştirilir; bütün kenti tek geometri yapmak çok yavaştır.
+    i, j = shapely.STRtree(geo).query(geo, predicate="dwithin", distance=near)
+    group = connected_components(coo_matrix((np.ones(len(i)), (i, j)), (len(geo), len(geo))), directed=False)[1]
+    order = np.argsort(group, kind="stable")
+    fat = shapely.buffer(geo[order], half, join_style="mitre", mitre_limit=2)
+    big = shapely.union_all(shapely.multipolygons(shapely.get_parts(fat), indices=np.repeat(group[order], shapely.get_num_geometries(fat)))[:, None], axis=1)
     parts = shapely.get_parts(shapely.buffer(big, -half, join_style="mitre", mitre_limit=2))
     if tolerance:
         parts = shapely.simplify(parts, tolerance)

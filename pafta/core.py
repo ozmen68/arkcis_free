@@ -21,10 +21,12 @@ from . import osm, symbology
 
 PALETTE = ["#2a78b5", "#e07b39", "#3f9b62", "#b5485d", "#7a62b3", "#b59a2a",
            "#2f9c9c", "#8c5a3c", "#d060a0", "#5b6b7a", "#7fae2e", "#4650a8"]
-RASTER_EXT = {".tif", ".tiff", ".img", ".jp2", ".vrt", ".asc", ".dem", ".hgt", ".png", ".jpg", ".jpeg"}
+RASTER_EXT = {".tif", ".tiff", ".img", ".jp2", ".vrt", ".asc", ".dem", ".hgt", ".png", ".jpg", ".jpeg", ".bag", ".dt0", ".dt1", ".dt2"}
 CLOUD_EXT = {".las", ".laz"}
 VECTOR_EXT = {".shp", ".gpkg", ".geojson", ".json", ".kml", ".dxf", ".gml", ".fgb", ".csv", ".gdb", ".osm", ".pbf", ".las", ".laz",
-              ".xlsx", ".ods", ".gpx", ".tab", ".mif"}
+              ".xlsx", ".ods", ".gpx", ".tab", ".mif", ".000", ".dgn"}
+# Deniz haritalarında (S-57) her iskandil ayrı nokta olsun, derinliği alana yazılsın
+pyogrio.set_gdal_config_options({"OGR_S57_OPTIONS": "SPLIT_MULTIPOINT=ON,ADD_SOUNDG_DEPTH=ON,RETURN_PRIMITIVES=OFF"})
 EXPORT_DRIVERS = {".gpkg": "GPKG", ".shp": "ESRI Shapefile", ".geojson": "GeoJSON", ".json": "GeoJSON",
                   ".gdb": "OpenFileGDB", ".csv": "CSV", ".xlsx": "XLSX", ".ods": "ODS", ".kml": "LIBKML", ".gml": "GML", ".dxf": "DXF",
                   ".fgb": "FlatGeobuf", ".gpx": "GPX", ".tab": "MapInfo File"}

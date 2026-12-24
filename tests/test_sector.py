@@ -52,3 +52,23 @@ def test_topographic_tools():
     assert len(run("smooth", layer=road)[0].gdf) == 1
     with pytest.raises(PaftaError):
         run("sheets")
+
+
+def test_maritime_and_indoor_tools(tmp_path):
+    import numpy as np
+    from test_maritime import pts
+    from test_raster import dem
+    sea = dem(tmp_path, np.tile(np.arange(20.0), (10, 1)))
+    assert len(run("depths", r=sea)[0].gdf) == 3 and len(run("clearance", r=sea)[0].gdf) == 3
+    b = run("depths", r=sea)[0].gdf.total_bounds
+    import shapely
+    line = core.Layer("rota", gpd.GeoDataFrame(geometry=[shapely.LineString([(b[0] + 1, b[1] + 5), (b[2] - 1, b[1] + 5)])], crs=5254))
+    assert run("track", lines=line, r=sea)[0].gdf["durum"].tolist() == ["Geçilemez", "Riskli", "Güvenli"]
+    assert "2 iskandil" in run("soundings", layer=core.Layer("i", pts([(0, 0), (1, 1), (500, 0)], d=[3.0, 2, 9])), field="d")[0].name
+    assert tools.execute("sector_seabed", {"r": sea, "fine": 2, "broad": 4}, str(tmp_path / "s.tif"))[0].raster_classes
+    ways = core.Layer("koridor", lines([(0, 0), (100, 0)], [(0, 0), (100, 0)], kat=[0, 1]))
+    stops, link = core.Layer("d", pts([(0, 0), (0, 0)], kat=[0, 1])), core.Layer("m", pts([(50, 0)], a=[0], b=[1]))
+    guide, legs = run("indoor", ways=ways, floor="kat", stops=stops, sfloor="kat", links=link, **{"from": "a", "to": "b"})
+    assert len(legs.gdf) == 2 and len(guide.gdf) == 4
+    assert [f.visible for f in run("floors", layer=ways, floor="kat")] == [True, False]
+    assert len(run("rooms", walls=core.Layer("w", lines([(0, 0), (5, 0), (5, 5), (0, 5), (0, 0)])))[0].gdf) == 1

@@ -4,9 +4,9 @@ Windows için bağımsız, Türkçe masaüstü CBS uygulaması. ArcGIS Pro gerek
 
 Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarımı içermez.
 
-## Sürüm 0.11
+## Sürüm 0.12
 
-- **Veri:** `.gdb`, Shapefile, GeoPackage, GeoJSON, KML, DXF, GML, CSV, OpenStreetMap (.osm, .pbf), LiDAR (.las, .laz) ve GeoTIFF açar. `.gdb`, Shapefile, GeoPackage, GeoJSON ve CSV, Excel, ODS, KML, GML, DXF, FlatGeobuf, GPX ve MapInfo olarak kaydeder.
+- **Veri:** `.gdb`, Shapefile, GeoPackage, GeoJSON, KML, DXF, GML, CSV, OpenStreetMap (.osm, .pbf), LiDAR (.las, .laz), deniz haritası (S-57 .000), DGN, BAG, DTED ve GeoTIFF açar. `.gdb`, Shapefile, GeoPackage, GeoJSON ve CSV, Excel, ODS, KML, GML, DXF, FlatGeobuf, GPX ve MapInfo olarak kaydeder.
 - **Harita:** bir projede birden çok harita, gezinme, ölçek, koordinat dönüşümü, uzunluk ve alan ölçümü. Çizim arka planda yapılır; çok büyük görüntülerin yalnızca ekrandaki kısmı okunur.
 - **Sembol ve etiket:** kategori, dereceli renk ve boyut (doğal kırılma, eşit adet, eşit aralık, standart sapma), renk rampaları, tarama, çizgi ve nokta biçimleri, ifadeyle etiket, ölçeğe göre görünürlük.
 - **Çevrimiçi:** OpenStreetMap, XYZ, WMS, WMTS ve WFS katmanları.
@@ -27,6 +27,7 @@ Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarım
 - **Veri dönüştürme:** dosyaları toplu dönüştürme, alanları eşleyerek dönüştürme, katmana başka şemadaki veriyi ekleme.
 - **Veri kalitesi:** öznitelik, geometri ve topoloji kuralları; hatalar haritada katman olarak görünür, HTML raporu alınır. Kurallar projeyle saklanır.
 - **İş akışı:** adım listesi, sorumlu ve notlar; adımın aracı panelden açılır ve çalışınca adım kendiliğinden biter. İşlem geçmişinden de oluşturulur.
+- **Sektör:** 26 araç. Ölçülü yol ve kilometraj, olay tabloları, kalibrasyon; pist engel yüzeyleri ve engel denetimi; Türkiye pafta bölümlemesi, grid, genelleştirme; iskandil seyreltme, derinlik alanları, omurga altı açıklığı, taban şekilleri; plandan oda çıkarma ve katlar arası rota.
 - **Otomasyon:** aranabilir araç kutusu, toplu çalıştırma, yeniden açılabilen işlem geçmişi, kutularla model kurma, Python penceresi, eklentiler.
 - **Çıktı:** PDF ya da PNG.
 
@@ -77,6 +78,7 @@ Testler: `pip install pytest`, ardından `python -m pytest`. PostGIS testleri i�
 - `pafta/charts.py`, `pafta/chartui.py`, `pafta/timeui.py`: grafik hesapları, grafik penceresi, zaman çubuğu
 - `pafta/package.py`, `pafta/webmap.py`, `pafta/webmap.html`, `pafta/server.py`: proje paketi, web haritası, ağda yayın
 - `pafta/quality.py`, `pafta/convert.py`, `pafta/workflow.py`, `pafta/shareui.py`: veri kalitesi, dönüştürme, iş akışı ve pencereleri
+- `pafta/linear.py`, `pafta/aviation.py`, `pafta/topo.py`, `pafta/maritime.py`, `pafta/indoor.py`, `pafta/sectortools.py`: sektör hesapları ve Sektör menüsündeki araçlar
 - `pafta/tools.py`, `pafta/toolui.py`: araç kutusu, toplu çalıştırma, geçmiş, Python penceresi
 - `pafta/model.py`, `pafta/modelui.py`: model motoru ve model kurucu
 - `pafta/script.py`: `pafta` Python nesnesi, eklentiler, komut satırı

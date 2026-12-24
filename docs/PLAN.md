@@ -24,7 +24,8 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 9. 3B (3D Analyst) | 3B sahne, TIN, LiDAR, görünürlük, hacim | Hazır (0.9) |
 | 10. İstatistik (Geostatistical Analyst) | Kriging, mekânsal istatistik, kümeleme, regresyon, zaman ve grafikler | Hazır (0.10) |
 | 11. Paylaşım ve iş akışı (Publisher, Data Interoperability, Data Reviewer, Workflow Manager) | Harita paketi, web yayını, veri dönüştürme, kalite denetimi, iş akışı | Hazır (0.11) |
-| 12. Sektör araçları (Indoors, Aviation, Maritime, Bathymetry, Linear Referencing, Topographic Mapping) | Bina içi, havacılık, denizcilik, batimetri, doğrusal referans, topoğrafik üretim | Sırada |
+| 12. Sektör araçları (Indoors, Aviation, Maritime, Bathymetry, Linear Referencing, Topographic Mapping) | Bina içi, havacılık, denizcilik, batimetri, doğrusal referans, topoğrafik üretim | Hazır (0.12) |
+| 13. Drone (Reality) | Drone fotoğraflarından nokta bulutu, yüzey modeli ve ortofoto | Sırada |
 
 Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pro/latest/get-started/overview-of-extensions-in-arcgis-pro.html) alındı. Aşama sırası bizim kararımız: sonraki aşamalar öncekilerin üzerine kurulur.
 
@@ -51,6 +52,11 @@ Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pr
 - DXF çıktısı yalnızca çizimi taşır, öznitelikler yazılmaz.
 - Kaydedilmemiş düzenlemesi olan bir katman pakete girerken değer listeleri gibi veritabanı kurallarını taşımaz.
 - İş akışı tek bilgisayarda çalışır; kişilere görev dağıtan bir sunucu yoktur.
+- Yol ölçüleri M koordinatı olarak değil, `ölçü_tablosu` alanında saklanır. ArcGIS'e ölçülü yol olarak geri yazılmaz; olaylar nokta ve çizgi olarak aktarılabilir.
+- Havacılık yüzeyleri ICAO Ek 14'ün 2030 öncesi ölçülerini kullanır; iç yaklaşma, iç geçiş ve pas geçme yüzeyleri ile yeni OFS/OES yüzeyleri yoktur. Sonuçlar resmî yayınla karşılaştırılmalıdır.
+- Deniz haritaları (S-57) açılır ama S-52 gösterimiyle çizilmez; S-57 ve S-101 üretimi yoktur.
+- 1:10.000 paftalar 01'den 25'e, sol üstten başlayıp satır satır sağa doğru numaralanır; incelenen kaynaklar bu dizilişte tam tutarlı değildir.
+- Bina içi rota, koridor çizgilerinin çizilmiş olmasını ister. Canlı konum izleme yoktur.
 
 ## Dış veriye ya da hizmete bağlı olanlar
 

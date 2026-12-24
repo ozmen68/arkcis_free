@@ -2124,6 +2124,12 @@ def self_test():
             core.export(small.gdf, tmp / f"d{ext}")
         (tmp / "yeni").mkdir()
         assert not convert.convert_files([tmp / "d.kml"], tmp / "yeni", ".gpkg")[1]
+        way = core.Layer("y", gpd.GeoDataFrame({"ad": ["D1"], "kat": [0]}, geometry=[shapely.LineString([(5e5, 44e5), (5e5 + 3000, 44e5)])], crs=5254))
+        measured = tools.execute("sector_route_create", {"lines": way, "id": "ad"})[0]
+        assert len(tools.execute("sector_route_stations", {"routes": measured, "id": "ad"})[0].gdf) == 4
+        assert len(tools.execute("sector_ols", {"runway": way})[0].gdf) > 6
+        assert len(tools.execute("sector_sheets", {"name": "I29-a1"})[0].gdf) == 1
+        assert tools.execute("sector_seabed", {"r": core.open_raster(str(tmp / "kr.tif")), "fine": 2, "broad": 4}, str(tmp / "taban.tif"))[0].raster_classes
         import psycopg
         assert psycopg.pq.__impl__ == "binary"
         win.canvas.stop()
