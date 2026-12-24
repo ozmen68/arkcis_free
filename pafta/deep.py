@@ -123,12 +123,23 @@ class Samples:
     count: dict = None
 
 
+def _fit_cell(layer, labels, point):
+    """Nesneler gereğinden ayrıntılıysa hücreyi büyütür: ortanca nesne 24 piksel olunca eğitim hem hızlı hem daha başarılıdır."""
+    with _open(layer) as src, Grid(src) as g:
+        geoms = shapely.get_parts(_pixels(_features(labels, _crs(src), "Örnek"), g))
+        b = shapely.bounds(geoms)
+        wh = np.where(shapely.get_dimensions(geoms) < 2, point / g.cell, (b[:, 2:] - b[:, :2]).max(1))
+        return g.cell * max(1.0, float(np.median(wh)) / 24)
+
+
 def samples(layer, labels, field, task=PIXEL, area=None, rest=True, cell=0.0, bands=None, tile=256, point=0.0, seed=0, report=lambda t: None):
     """Görüntü ve etiketlerden eğitim parçaları çıkarır.
 
     rest: True ise (çalışma alanı içindeki) etiketsiz yer arka plandır; False ise yok sayılır.
     point: nokta etiketlerin temsil ettiği nesnenin çapı (metre)."""
     rng = np.random.default_rng(seed)
+    if task == OBJECT and not cell:
+        cell = _fit_cell(layer, labels, point)
     with _open(layer) as src, Grid(src, cell, bands) as g:
         crs = _crs(src)
         gdf = _features(labels, crs, "Örnek")
@@ -437,8 +448,11 @@ def train(layer, labels, field, path, task=PIXEL, area=None, rest=True, cell=0.0
         if [c for c in before["bilgi"]["classes"]] != s.classes:   # sınıflar değiştiyse yalnızca son katman yeniden öğrenilir
             got = {k: v for k, v in got.items() if own[k].shape == v.shape and not k.startswith("head.2")}
         net.load_state_dict(got, strict=False)
+    import copy
+    calm = copy.deepcopy(net).eval()    # ağırlıkların kayan ortalaması: denetlenen ve saklanan ağ budur
+    seen = 0
     batch = 8
-    steps = int(np.clip(math.ceil(2 * len(learn) / batch), 12, 200))
+    steps = int(np.clip(math.ceil(2 * len(learn) / batch), 12 if task == PIXEL else 24, 200))
     opt = torch.optim.AdamW(net.parameters(), lr=2e-3, weight_decay=1e-3)
     plan = torch.optim.lr_scheduler.OneCycleLR(opt, 3e-3 if before is None else 1e-3, total_steps=steps * epochs, pct_start=.2)
     weight = None
@@ -473,18 +487,25 @@ def train(layer, labels, field, path, task=PIXEL, area=None, rest=True, cell=0.0
             torch.nn.utils.clip_grad_norm_(net.parameters(), 5.0)
             opt.step()
             plan.step()
+            seen += 1
+            with torch.no_grad():
+                keep = min(.995, (1 + seen) / (12 + seen))
+                for a, b in zip(calm.state_dict().values(), net.state_dict().values()):
+                    if a.dtype.is_floating_point:
+                        a.mul_(keep).add_(b, alpha=1 - keep)
+                    else:
+                        a.copy_(b)
             total += float(loss.detach())
         if stop() and (best is not None or epoch == 1 and k == 0):
             break
-        net.eval()
         with torch.no_grad():
-            made = [net(torch.from_numpy(np.ascontiguousarray(_crop(s, i, rng, False)[0][None])).to(device))[0].cpu().numpy() for i in check]
+            made = [calm(torch.from_numpy(np.ascontiguousarray(_crop(s, i, rng, False)[0][None])).to(device))[0].cpu().numpy() for i in check]
         score, table = _score(s, check, made)
         history.append({"tur": epoch, "kayıp": total / (k + 1), "başarı": 100 * score})
         report(f"Tur {epoch}/{epochs}: başarı %{100 * score:.0f}".replace(".", ",") + (f" (en iyi %{100 * max(score, best[0] if best else 0):.0f})"))
         since = 0 if best is None or score > best[0] + 1e-4 else since + 1
         if best is None or score >= best[0]:    # eşit başarıda daha uzun eğitilmiş olan
-            best = score, table, {k_: v.detach().cpu().clone() for k_, v in net.state_dict().items()}, epoch
+            best = score, table, {k_: v.detach().cpu().clone() for k_, v in calm.state_dict().items()}, epoch
         if stop() or since >= max(12, epochs // 3):
             break
     if best is None:

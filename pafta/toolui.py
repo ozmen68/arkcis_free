@@ -30,7 +30,7 @@ class ToolForm(FormDialog):
             if key == skip:
                 continue
             if kind in tools.LAYERS:
-                pool = sorted((l for l in layers if tools.fits(l, kind)), key=lambda l: (l in used, l is not current))
+                pool = sorted((l for l in layers if tools.fits(l, kind)), key=lambda l: (l in used, label.startswith("Sınıflı") and not l.raster_classes, l is not current))
                 if not pool and not arg:
                     raise core.PaftaError(f"“{tool.title}” için haritada bir {tools.WHAT[kind]} katmanı olmalı.")
                 if pool and not arg:

@@ -6,11 +6,12 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog
 
-from pafta import core, georefui, imagery, imagetools, model, render, widgets
+from pafta import core, deep, georefui, imagery, imagetools, model, render, widgets
 from rasterio.rpc import RPC
 from test_automation import idle, until, win  # noqa: F401
 from test_imagery import scene, training
-from test_raster import X, Y, dem, values
+from test_raster import X, Y, dem, values, vec
+from shapely.geometry import box
 
 
 @pytest.mark.parametrize("key", [k for k in imagetools.TOOLS if k != "infer"])
@@ -21,7 +22,21 @@ def test_every_image_tool_from_the_menu(win, tmp_path, monkeypatch, key):  # noq
     area.name = "örnek"
     if key == "pansharpen":
         other = dem(tmp_path, np.random.default_rng(0).integers(1, 250, (180, 180)), "pan", cell=5, dtype="uint8", nodata=None)
-    if key == "accuracy":
+    model_file, extra = None, []
+    if key == "class_changes":
+        other = imagery.classify(other, tmp_path / "c2.tif", area, "tür")
+    if key in ("classify_objects", "object_accuracy"):
+        two = box(X, Y, X + 900, Y + 900).intersection
+        parts = [two(box(X + i * 150, Y + j * 450, X + i * 150 + 150, Y + j * 450 + 450)) for i in range(6) for j in range(2)]
+        extra = [vec(*parts, no=list(range(12)))]
+        extra[0].name = "parça"
+        area = vec(*[p.buffer(-20) for p in parts], tür=[("su", "orman", "kent")[i // 4] for i in range(12)])
+        area.name = "örnek"
+    if key in ("detect", "pixels"):
+        pytest.importorskip("torch")
+        model_file = tmp_path / "m.onnx"
+        deep.train(s, area, "tür", model_file, deep.OBJECT if key == "detect" else deep.PIXEL, cell=20 if key == "detect" else 0, epochs=1, size="Hafif (hızlı)", tile=32)
+    if key == "accuracy" or key.startswith("class_") or key == "check_points":
         s = imagery.classify(s, tmp_path / "c.tif", area, "tür")
     if key == "ortho":
         one = [1.0] + [0.0] * 19
@@ -29,9 +44,18 @@ def test_every_image_tool_from_the_menu(win, tmp_path, monkeypatch, key):  # noq
             d.rpcs = RPC(height_off=0, height_scale=100, lat_off=39.7, lat_scale=.01, long_off=33, long_scale=.01, line_off=45, line_scale=-45,
                          samp_off=45, samp_scale=45, line_num_coeff=[0, 0, 1.0] + [0.0] * 17, line_den_coeff=one,
                          samp_num_coeff=[0, 1.0] + [0.0] * 18, samp_den_coeff=one, err_bias=None, err_rand=None)
-    win.add_layers([other, area, s])
+    win.add_layers([other, *extra, area, s])
 
     def accept(d):
+        if model_file:
+            d.widgets["model"].edit.setText(str(model_file))
+        if key == "class_merge":
+            d.widgets["text"].setText("su = ıslak, kent = kuru")
+        for k in ("seg", "truth"):
+            if k in d.widgets:
+                d.widgets[k].setCurrentIndex(d.widgets[k].findText("parça" if k == "seg" else "örnek"))
+        if "v" in d.widgets:
+            d.widgets["v"].setCurrentIndex(d.widgets["v"].findText("parça" if key == "object_accuracy" else "örnek"))
         for k, l in {"r": s, "after": other, "pan": other}.items():
             if k in d.widgets:
                 d.widgets[k].setCurrentIndex(d.widgets[k].findText(l.name))
@@ -41,7 +65,7 @@ def test_every_image_tool_from_the_menu(win, tmp_path, monkeypatch, key):  # noq
     monkeypatch.setattr(widgets.FormDialog, "exec", accept)
     win.run_tool("image_" + key)
     idle(win)
-    assert win.errors == [] and len(win.layers) == 4
+    assert win.errors == [] and len(win.layers) == 4 + len(extra) + (key in ("class_changes", "object_accuracy"))
     entry = win.log.entries[-1]
     m = model.from_history([entry])
     assert model.problems(m) == []

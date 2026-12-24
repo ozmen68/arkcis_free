@@ -77,7 +77,7 @@ TOOLS = {
     "class_areas": ("Sınıflı raster", "Sınıf alanları", "Her sınıfın alanını hektar, km² ve yüzde olarak verir.", [("r", "Sınıflı raster", "raster", None)],
                     lambda v, p: classtools.areas(v["r"]), None, None),
     "class_changes": ("Sınıflı raster", "Sınıf değişimi", "İki tarihin sınıflı rasterinden neyin neye dönüştüğünü haritalar; hektar matrisi verir.",
-                      [("r", "Önceki", "raster", None), ("after", "Sonraki", "raster", None)],
+                      [("r", "Sınıflı raster (önceki)", "raster", None), ("after", "Sınıflı raster (sonraki)", "raster", None)],
                       lambda v, p: _with_table(classtools.changes(v["r"], v["after"], p), "Değişim matrisi (ha)"), "sinif_degisimi", None),
     "check_points": ("Sınıflandır", "Denetim noktası üret", "Sınıflı rasterin üzerine rastgele nokta koyar. `gerçek` alanını görüntüye bakarak doldur, sonra “Doğruluk değerlendir” aracında kullan.",
                      [("r", "Sınıflı raster", "raster", None), ("count", "Nokta sayısı", "number", 300),
