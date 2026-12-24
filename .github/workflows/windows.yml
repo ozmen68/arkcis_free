@@ -47,6 +47,9 @@ jobs:
           pyinstaller --noconfirm --windowed --name Pafta
           --collect-all pyogrio --collect-all rasterio --collect-all pyproj --collect-all shapely
           --collect-all psycopg --collect-all psycopg_binary --collect-submodules scipy --collect-submodules skimage.morphology --collect-data skimage
+          --hidden-import csv --hidden-import sqlite3 --hidden-import statistics --hidden-import urllib.request
+          --hidden-import xml.etree.ElementTree --hidden-import zipfile --hidden-import shutil --hidden-import glob
+          --hidden-import random --hidden-import smtplib --hidden-import email.message --hidden-import scipy.stats
           pafta_baslat.py
       - name: Paketi dene
         shell: pwsh
@@ -56,6 +59,11 @@ jobs:
           $p = Start-Process dist/Pafta/Pafta.exe -ArgumentList '--self-test' -PassThru
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Paket 2 dakikada yanıt vermedi' }
           if ($p.ExitCode -ne 0) { throw "Paket denemesi başarısız: $($p.ExitCode)" }
+          Copy-Item docs/ornek_betik.py betik.py
+          $p = Start-Process dist/Pafta/Pafta.exe -ArgumentList '--betik','betik.py' -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Betik 2 dakikada bitmedi' }
+          Get-Content betik.log -Encoding utf8
+          if ($p.ExitCode -ne 0) { throw "Betik başarısız: $($p.ExitCode)" }
       - name: Çevrimiçi altlığı dene
         continue-on-error: true  # dış sunucuya bağlıdır, paketi engellemez
         shell: pwsh

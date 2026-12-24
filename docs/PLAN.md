@@ -18,8 +18,8 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 3. Haritacılık | Dereceli semboller, sınıflandırma, ifadeyle etiket, sayfa düzeni, seri pafta, XYZ/WMS/WMTS/WFS | Hazır (0.3) |
 | 4. Veritabanı | Çoklu harita, değer listeleri, ilişkiler, 12 topoloji kuralı, kayıt bazında kaynağa yazma, PostGIS, çok kullanıcılı düzenleme ve sürümler | Hazır (0.4) |
 | 5. Raster ve arazi (Spatial Analyst) | Raster hesaplama, eğim, bakı, gölgeleme, eşyükselti, enterpolasyon, hidroloji, maliyet uzaklığı, yoğunluk | Hazır (0.5) |
-| 6. Otomasyon | Araç kutusu, model kurucu, Python penceresi, toplu işlem, eklenti sistemi | Sırada |
-| 7. Görüntü (Image Analyst, Reality) | Bant işlemleri, sınıflandırma, coğrafi referanslama, ortofoto, derin öğrenme | |
+| 6. Otomasyon | Araç kutusu, model kurucu, Python penceresi, toplu işlem, eklenti sistemi | Hazır (0.6) |
+| 7. Görüntü (Image Analyst, Reality) | Bant işlemleri, sınıflandırma, coğrafi referanslama, ortofoto, derin öğrenme | Sırada |
 | 8. Ağ ve konum (Network Analyst, StreetMap, Business Analyst, Territory Design) | Rota, hizmet alanı, tesis yerleştirme, adres eşleme, bölge tasarımı | |
 | 9. 3B (3D Analyst) | 3B sahne, TIN, LiDAR, görünürlük, hacim | |
 | 10. İstatistik (Geostatistical Analyst) | Kriging, mekânsal istatistik, kümeleme, zaman ve grafikler | |
@@ -32,8 +32,10 @@ Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pr
 
 - Var olan alt türler okunur, uygulanır ve korunur; yeni alt tür oluşturulamaz. ArcGIS'in iç sistem tablosunu değiştirmek gerekir ve sonucu ArcGIS'te doğrulayamıyoruz.
 - ArcGIS topolojisine ya da ağına bağlı, eğri ya da M değerli katmanlarda geometri değişikliği kaynağa yazılmaz.
-- Eş yükselti, hidroloji, yüzey ve uzaklık araçları en çok 40 milyon hücreyle, maliyet uzaklığı 10 milyon hücreyle çalışır; daha büyük rasteri önce kesmek gerekir. Diğer raster araçlarının sınırı yoktur.
+- Eş yükselti, hidroloji, rasterden alana, yüzey ve uzaklık araçları en çok 40 milyon hücreyle, maliyet uzaklığı 10 milyon hücreyle çalışır; daha büyük rasteri önce kesmek gerekir. Diğer raster araçlarının sınırı yoktur.
 - `.gdb` içindeki 3B multipatch katmanlar henüz açılmaz (9. aşama).
+- Modellerde döngü ve koşullu dal yoktur; bunlar Python betiğiyle yapılır.
+- Python penceresi, o sırada süren tek bir uzun hesabı yarıda kesemez; hesap bitince durur.
 
 ## Dış veriye ya da hizmete bağlı olanlar
 

@@ -1,10 +1,6 @@
 """Raster araçlarının tanımları: menü, form ve çalıştırma bilgisi.
 
-Alan türleri: raster, points, polygons, vector, fieldof (sayısal alan), rasters (tüm rasterler) ve FormDialog türleri.
-`fn(v, path)`; path yalnızca raster üreten araçlarda (out dolu) verilir."""
-import os
-from pathlib import Path
-
+Alan türleri tools.py içinde açıklanır. `fn(v, path)`; path yalnızca raster üreten araçlarda verilir."""
 from . import core, raster
 
 R = ("r", "Raster", "raster", None)
@@ -65,14 +61,14 @@ TOOLS = {
                   lambda v, p: raster.watershed(v["r"], v["v"], int(v["snap"])), None, None),
 
     "interpolate": ("Yüzey ve uzaklık", "Noktalardan yüzey (enterpolasyon)", "",
-                    [("v", "Nokta katmanı", "points", None), ("field", "Değer alanı", "fieldof", None), CELL,
+                    [("v", "Nokta katmanı", "points", None), ("field", "Değer alanı", "number_field", None), CELL,
                      ("method", "Yöntem", "choice", _choices(raster.INTERPOLATION)),
                      ("power", "IDW üssü", "number", 2.0), ("n", "Komşu sayısı", "number", 12)],
                     lambda v, p: raster.interpolate(v["v"], p, v["field"], v["cell"], v["method"], v["power"], int(v["n"])),
                     "yuzey", "value"),
     "density": ("Yüzey ve uzaklık", "Nokta yoğunluğu", "Kilometrekare başına yoğunluk.",
                 [("v", "Nokta katmanı", "points", None), CELL, ("radius", "Arama yarıçapı", "number", 1000.0),
-                 ("field", "Ağırlık alanı", "fieldof", "Her nokta 1 sayılsın")],
+                 ("field", "Ağırlık alanı", "number_field", "Her nokta 1 sayılsın")],
                 lambda v, p: raster.density(v["v"], p, v["cell"], v["radius"], v["field"]), "yogunluk", "slope"),
     "distance": ("Yüzey ve uzaklık", "Uzaklık yüzeyi", "Her hücreye en yakın nesneye olan düz uzaklığı yazar.",
                  [("v", "Katman", "vector", None), CELL, ("margin", "Çevre payı", "number", 1000.0)],
@@ -94,57 +90,8 @@ TOOLS = {
                    [R, ("merge", "Aynı değerleri tek nesnede topla", "check", False)],
                    lambda v, p: raster.polygonize(v["r"], v["merge"]), None, None),
     "rasterize": ("Dönüştür", "Vektörden rastere", "",
-                  [("v", "Katman", "vector", None), ("field", "Değer alanı", "fieldof", None), CELL],
+                  [("v", "Katman", "vector", None), ("field", "Değer alanı", "number_field", None), CELL],
                   lambda v, p: raster.rasterize(v["v"], p, v["field"], v["cell"]), "raster", "value"),
 }
 
 RAMPS = {"slope": ("Sıcak", False), "water": ("Mavi", False), "value": ("Algısal", False)}
-
-
-def free_path(folder, stem):
-    """Kullanılmayan bir .tif adı."""
-    n, path = 1, Path(folder) / f"{stem}.tif"
-    while path.exists():
-        n += 1
-        path = Path(folder) / f"{stem}_{n}.tif"
-    return str(path)
-
-
-def execute(key, values, path=None):
-    """Aracı çalıştırır, katman listesi döndürür. Yarım kalan çıktı var olan dosyanın yerini almaz."""
-    _, title, _, _, fn, suffix, ramp = TOOLS[key]
-    source = values.get("r") or values.get("v")
-    base = f"{source.name} - {title}" if source else title
-    if not suffix:
-        gdf = fn(values, None)
-        if not len(gdf):
-            raise core.PaftaError("Sonuç boş: bu ayarlarla hiç nesne oluşmadı.")
-        return [core.Layer(base, gdf)]
-    final = Path(path)
-    if final.suffix.lower() not in (".tif", ".tiff"):
-        final = final.with_name(final.name + ".tif")
-    if not final.parent.is_dir():
-        raise core.PaftaError(f"Klasör yok: {final.parent}")
-    for layer in [x for x in values.values() if isinstance(x, core.Layer)] + list(values.get("rasters", [])):
-        if layer.raster and not layer.online and Path(layer.raster).resolve() == final.resolve():
-            raise core.PaftaError("Çıktı, girdi rasterinin üzerine yazılamaz. Başka bir ad seç.")
-    part = final.with_name(f".{final.stem}.{os.getpid()}.tif")
-    try:
-        result = fn(values, str(part))
-        extra = None
-        if isinstance(result, tuple):
-            result, extra = result
-        os.replace(part, final)
-    except OSError as exc:
-        raise core.PaftaError(f"Çıktı yazılamadı: {final}\n{exc}") from exc
-    finally:
-        part.unlink(missing_ok=True)
-        Path(f"{part}.aux.xml").unlink(missing_ok=True)
-    out = core.open_raster(final)
-    out.name = base if not values.get("rasters") else final.stem
-    if ramp:
-        out.raster_ramp, out.raster_reverse = RAMPS[ramp]
-    layers = [out]
-    if extra is not None and len(extra):
-        layers.append(core.Layer(f"{source.name} - En ucuz yol", extra))
-    return layers

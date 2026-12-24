@@ -1,22 +1,27 @@
 """Ana pencere."""
 import copy
+import json
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
 import pyogrio
 import shapely
-from PySide6.QtCore import QObject, QRunnable, QSettings, QSize, Qt, QThreadPool, Signal
+from PySide6.QtCore import QCoreApplication, QObject, QRunnable, QSettings, QSize, QStandardPaths, Qt, QThreadPool, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QFileDialog, QInputDialog, QLabel,
                                QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressDialog,
-                               QTabBar, QTextBrowser, QVBoxLayout, QWidget)
+                               QTabBar, QTextBrowser, QToolBar, QVBoxLayout, QWidget)
 from html import escape
 
 from . import __version__, core, edit, gdb, online, postgis, render, topology
 from . import layout as lay
-from . import rastertools
+from . import model as mdl
+from . import raster, script, tools
 from .layoutui import LayoutWindow
+from .modelui import ModelWindow
+from .toolui import BatchDialog, History, PluginDialog, PythonPanel, Toolbox, ToolForm
 from .widgets import AttributeTable, DomainDialog, FormDialog, MapCanvas, StyleDialog, TopologyDialog
 
 STYLE = """
@@ -35,6 +40,7 @@ QListWidget::item:selected { background: #d3e6ec; color: #1c2430; }
 
 class _Signals(QObject):
     done = Signal(object, object)
+    text = Signal(str)
 
 
 class _Job(QRunnable):
@@ -72,7 +78,9 @@ class MainWindow(QMainWindow):
         self.maps, self.map_index = [MapDoc("Harita 1")], 0
         self.project_path, self.modified, self._job = None, False, None
         self.history = edit.History()
-        self.layouts, self.layout_windows = [], []
+        self.layouts, self.layout_windows, self.model_windows = [], [], []
+        self.settings = QSettings("Pafta", "Pafta")
+        self.plugin_folder, self.plugin_state = plugin_folder(), {}
         self.target = None  # köşeleri düzenlenen (katman, satır)
         self.snap_on = True
         self.resize(1320, 820)
@@ -122,17 +130,28 @@ class MainWindow(QMainWindow):
         self.table.edited.connect(self._touch_refresh)
         self.table.problem.connect(self.error)
         self.info = QTextBrowser()
+        self.toolbox, self.log = Toolbox(), History()
+        self.toolbox.chosen.connect(self.run_tool)
+        self.toolbox.batched.connect(self.run_batch)
+        self.log.repeat.connect(self.repeat_tool)
+        self.log.to_model.connect(self.model_from_history)
+        self.python = PythonPanel(lambda: self.layers, self.add_layers, self.folder)
+        self.python.busy.connect(self._script_busy)
         self.docks = {}
         for title, widget, area in (("Katmanlar", self.list, Qt.LeftDockWidgetArea),
                                     ("Öznitelik tablosu", self.table, Qt.BottomDockWidgetArea),
-                                    ("Nesne bilgisi", self.info, Qt.RightDockWidgetArea)):
+                                    ("Nesne bilgisi", self.info, Qt.RightDockWidgetArea),
+                                    ("Araç kutusu", self.toolbox, Qt.RightDockWidgetArea),
+                                    ("İşlem geçmişi", self.log, Qt.RightDockWidgetArea),
+                                    ("Python", self.python, Qt.BottomDockWidgetArea)):
             dock = QDockWidget(title, self)
             dock.setObjectName(title)
             dock.setWidget(widget)
             self.addDockWidget(area, dock)
             self.docks[title] = dock
-        self.docks["Öznitelik tablosu"].hide()
-        self.docks["Nesne bilgisi"].hide()
+        self.tabifyDockWidget(self.docks["Araç kutusu"], self.docks["İşlem geçmişi"])
+        for title in ("Öznitelik tablosu", "Nesne bilgisi", "Araç kutusu", "İşlem geçmişi", "Python"):
+            self.docks[title].hide()
         self.resizeDocks([self.docks["Katmanlar"]], [260], Qt.Horizontal)
 
     def _status(self):
@@ -231,15 +250,23 @@ class MainWindow(QMainWindow):
         act(m, "Seçimi temizle", self.clear_selection, "Ctrl+Shift+A")
 
         m = self.menuBar().addMenu("Analiz")
-        for key, (title, *_rest) in TOOLS.items():
-            act(m, title + "…", lambda k=key: self.run_tool(k))
+        for group in ("Vektör analizi", "Veri"):
+            for t in [t for t in tools.ALL.values() if t.group == group]:
+                act(m, t.title + "…", lambda k=t.id: self.run_tool(k))
+            m.addSeparator()
+        for title in ("Araç kutusu", "İşlem geçmişi"):
+            act(m, title, lambda t=title: (self.docks[t].show(), self.docks[t].raise_()), "Ctrl+T" if title == "Araç kutusu" else None)
+        act(m, "Yeni model…", self.new_model, "Ctrl+M")
+        act(m, "Model aç…", lambda: self.new_model().open())
+        act(m, "Python penceresi", self.show_python, "Ctrl+Alt+P")
+        act(m, "Eklentiler…", self.edit_plugins)
 
         m = self.menuBar().addMenu("Raster")
         groups = {}
-        for key, (group, title, *_rest) in rastertools.TOOLS.items():
-            if group not in groups:
-                groups[group] = m.addMenu(group)
-            act(groups[group], title + "…", lambda k=key: self.run_raster_tool(k))
+        for t in [t for t in tools.ALL.values() if t.group.startswith("Raster: ")]:
+            if t.group not in groups:
+                groups[t.group] = m.addMenu(t.group.removeprefix("Raster: "))
+            act(groups[t.group], t.title + "…", lambda k=t.id: self.run_tool(k))
 
         m = self.menuBar().addMenu("Harita")
         act(m, "Yeni harita…", self.new_map)
@@ -309,7 +336,7 @@ class MainWindow(QMainWindow):
 
     def _try(self, fn, *args):
         """Düzenlemeyi çalıştırır; hata iletisini gösterir. Başarılıysa (True, sonuç) döner."""
-        if self._job:
+        if self._job or self.python.job:
             self.error("Bir işlem sürüyor. Bitince düzenleyebilirsin.")
             return False, None
         try:
@@ -890,9 +917,14 @@ class MainWindow(QMainWindow):
         name = Path(self.project_path).stem if self.project_path else "Adsız proje"
         self.setWindowTitle(f"{'*' if self.modified else ''}{name} - Pafta")
 
-    def run(self, text, fn, then):
-        """Uzun işi arka planda çalıştırır; bitince `then(sonuç)` çağrılır."""
+    def report(self, n, total, text):
+        """Arka plandaki işten ilerleme bildirir."""
         if self._job:
+            self._job.signals.text.emit(f"{n} / {total}: {text}")
+
+    def run(self, text, fn, then, fail=None):
+        """Uzun işi arka planda çalıştırır; bitince `then(sonuç)` çağrılır."""
+        if self._job or self.python.job:
             self.error("Başka bir işlem sürüyor. Bitmesini bekle.")
             return
         dlg = QProgressDialog(text, "", 0, 0, self)
@@ -908,12 +940,13 @@ class MainWindow(QMainWindow):
             dlg.reset()
             dlg.deleteLater()
             if error:
-                self.error(error)
+                (fail or self.error)(error)
             else:
                 then(result)
 
         self._done = done
         self._job.signals.done.connect(self._finish, Qt.QueuedConnection)
+        self._job.signals.text.connect(dlg.setLabelText, Qt.QueuedConnection)
         dlg.setValue(0)
         QThreadPool.globalInstance().start(self._job)
 
@@ -1358,118 +1391,178 @@ class MainWindow(QMainWindow):
         self.docks["Nesne bilgisi"].show()
 
     # --- analiz
-    def run_tool(self, key):
-        title, note, spec, fn = TOOLS[key]
-        vectors = [(l.name, l) for l in self.layers if l.kind == "vector"]
-        need = 2 if any(s[0] == "b" for s in spec) else 1
-        if len(vectors) < need:
-            return self.error(f"Bu araç için en az {need} vektör katman aç.")
-        cur = self.current()
-        first = sorted(vectors, key=lambda v: v[1] is not cur)
-        rest = [v for v in first if v is not first[0]] + [first[0]]
-        fields = []
-        for k, label, kind, arg in spec:
-            if kind == "layer":
-                kind, arg = "choice", first if k == "a" else rest
-            elif kind == "field":
-                names = [("Tümünü tek nesne yap", None)] + [(str(f), f) for f in first[0][1].fields]
-                kind, arg = "choice", names
-            fields.append((k, label, kind, arg))
-        dlg = FormDialog(self, title, fields, note + " Seçim varsa yalnızca seçili nesneler kullanılır.")
-        if "field" in dlg.widgets:
-            def refill():
-                w = dlg.widgets["field"]
-                w.clear()
-                w.addItem("Tümünü tek nesne yap", None)
-                for f in dlg.widgets["a"].currentData().fields:
-                    w.addItem(str(f), f)
-            dlg.widgets["a"].currentIndexChanged.connect(refill)
+    def folder(self):
+        """Yeni dosyalar için varsayılan klasör."""
+        return str(Path(self.project_path).parent if self.project_path else Path.home())
+
+    def run_tool(self, key, preset=None):
+        try:
+            tool = tools.get(key)
+            dlg = ToolForm(self, tool, self.layers, self.current(), self.folder(), preset)
+        except core.PaftaError as exc:
+            return self.error(str(exc))
         if dlg.exec() != QDialog.Accepted:
             return None
         v = dlg.values()
-        if v.get("b") is not None and v["a"] is v["b"]:
+        path = v.pop("cikti", None)
+        rasters = [l for l in self.layers if tools.fits(l, "raster")]
+        try:
+            v = tools.check(tool, v)
+        except core.PaftaError as exc:
+            return self.error(str(exc))
+        chosen = [v[p[0]] for p in tool.layer_params() if v[p[0]] is not None]
+        if len({id(l) for l in chosen}) < len(chosen):
             return self.error("İki farklı katman seç.")
-        name = f"{v['a'].name} - {title}"
-        inputs = {k: (x.subset().copy() if isinstance(x, core.Layer) else x) for k, x in v.items()}
-        return self.run(f"{title} çalışıyor…", lambda: fn(**inputs), lambda r: self.add_layers([core.Layer(name, r)]))
-
-    def run_raster_tool(self, key):
-        _, title, note, spec, _, suffix, _ = rastertools.TOOLS[key]
-        rasters = [l for l in self.layers if l.raster and not l.online]
-        vectors = [l for l in self.layers if l.kind == "vector"]
-        shape = {"points": "Nokta", "polygons": "Alan"}
-        cur = self.current()
-        fields, linked = [], None
-        for k, label, kind, arg in spec:
-            if kind in ("raster", "vector", *shape):
-                pool = rasters if kind == "raster" else [v for v in vectors if kind == "vector" or v.geometry_name() == shape[kind]]
-                if not pool and not arg:
-                    what = {"raster": "bir raster", "vector": "bir vektör", "points": "bir nokta", "polygons": "bir alan"}[kind]
-                    return self.error(f"“{title}” için haritada {what} katmanı olmalı.")
-                items = [(l.name, l) for l in sorted(pool, key=lambda l: l is not cur)]
-                fields.append((k, label, "choice", ([(arg, None)] if arg else []) + items))
-            elif kind == "fieldof":
-                linked = (k, arg)
-                fields.append((k, label, "choice", []))
-            elif kind == "cell":
-                fields.append((k, label, "number", 1.0))
-            elif kind == "formula":
-                if not rasters:
-                    return self.error("Raster hesaplayıcı için haritada bir raster katmanı olmalı.")
-                names = ", ".join(f"[{l.name}]" for l in rasters)
-                note = (f"Kullanılabilir rasterler: {names}\nİkinci bant için [ad@2] yaz. İşlevler: if(koşul, a, b), "
-                        "isnull(a), nvl(a, b), abs, sqrt, min, max, ln, sin. Örnek: if([ad] > 100, 1, 0)")
-                fields.append((k, label, "lines", f"[{rasters[0].name}] * 1"))
-            else:
-                fields.append((k, label, kind, arg))
-        if suffix:
-            near = [l for l in ([cur] if cur in rasters else []) + rasters]
-            folder = Path(near[0].raster).parent if near and any(f[2] in ("raster", "formula") for f in spec) else (
-                Path(self.project_path).parent if self.project_path else Path.home())
-            first = next((f[3][-1 if f[0] == "t" else 0][1] for f in fields if f[2] == "choice" and f[0] in "rv" and f[3]), None)
-            stem = "".join(c if c.isalnum() or c in "-_" else "_" for c in first.name) + "_" if first else ""
-            fields.append(("path", "Çıktı dosyası", "save", (rastertools.free_path(folder, stem + suffix), "GeoTIFF (*.tif)")))
-        if any(f[2] in ("vector", *shape) for f in spec):
-            note += " Seçim varsa yalnızca seçili nesneler kullanılır."
-        dlg = FormDialog(self, title, fields, note.strip())
-
-        def refill():
-            layer = dlg.widgets["v"].currentData()
-            if linked:
-                w = dlg.widgets[linked[0]]
-                w.clear()
-                if linked[1]:
-                    w.addItem(linked[1], None)
-                for f in layer.fields:
-                    if core.is_number(layer.gdf[f]):
-                        w.addItem(str(f), f)
-            if "cell" in dlg.widgets and len(layer.gdf):
-                b = layer.gdf.total_bounds
-                side = max(b[2] - b[0], b[3] - b[1])
-                if np.isfinite(side) and side > 0:
-                    dlg.widgets["cell"].setValue(core.round_step(side / 250))
-        if "v" in dlg.widgets and (linked or "cell" in dlg.widgets):
-            dlg.widgets["v"].currentIndexChanged.connect(refill)
-            refill()
-        if dlg.exec() != QDialog.Accepted:
-            return None
-        v = dlg.values()
-        if linked and not linked[1] and v[linked[0]] is None:
-            return self.error("Bu katmanda sayısal alan yok.")
-        path = v.pop("path", None)
-        if suffix:
+        if tool.suffix:
             if not path:
                 return self.error("Çıktı dosyasını seç.")
             if not path.lower().endswith((".tif", ".tiff")):
                 path += ".tif"
             if any(l.raster and not l.online and Path(l.raster).resolve() == Path(path).resolve() for l in self.all_layers()):
                 return self.error("Bu dosya projede açık bir katman. Başka bir ad seç.")
-            if Path(path).exists() and dlg.widgets["path"].confirmed != path and QMessageBox.question(
+            if Path(path).exists() and dlg.widgets["cikti"].confirmed != path and QMessageBox.question(
                     self, "Pafta", f"{Path(path).name} zaten var. Üzerine yazılsın mı?") != QMessageBox.Yes:
                 return None
-        if key == "calculate":
-            v["rasters"] = rasters
-        return self.run(f"{title} çalışıyor…", lambda: rastertools.execute(key, v, path), self.add_layers)
+        entry = {"tool": key, "time": time.strftime("%d.%m %H:%M"),
+                 "values": {k: {"layer": x.name} if isinstance(x, core.Layer) else x for k, x in v.items()}}
+        if any(p[2] == "formula" for p in tool.params):
+            entry["rasters"] = [l.name for l in rasters if f"[{l.name}" in v["text"]]
+        start = time.monotonic()
+
+        def done(layers):
+            self.log.add({**entry, "seconds": time.monotonic() - start, "outputs": [l.name for l in layers]})
+            self.add_layers(layers)
+            if not layers:
+                self.message.setText(f"{tool.title} bitti")
+
+        def fail(text):
+            self.log.add({**entry, "seconds": time.monotonic() - start, "error": text})
+            self.error(text)
+        return self.run(f"{tool.title} çalışıyor…", lambda: tools.execute(key, v, path, None, rasters), done, fail)
+
+    def repeat_tool(self, entry):
+        names = {l.name: l for l in self.layers}
+        preset = {k: names.get(v["layer"]) if isinstance(v, dict) else v for k, v in entry["values"].items()}
+        self.run_tool(entry["tool"], {k: v for k, v in preset.items() if v is not None})
+
+    def run_batch(self, key):
+        tool = tools.get(key)
+        try:
+            dlg = BatchDialog(self, tool, self.layers, self.current(), self.folder())
+        except core.PaftaError as exc:
+            return self.error(str(exc))
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        items, values, folder = dlg.items(), dlg.form.values(), dlg.folder.text().strip()
+        if not items:
+            return self.error("En az bir katman ya da dosya işaretle.")
+        if tool.suffix and not Path(folder).is_dir():
+            return self.error(f"Klasör yok: {folder}")
+
+        def done(result):
+            layers, failed = result
+            if layers:
+                self.add_layers(layers)
+            self.message.setText(f"{len(items) - len(failed)} / {len(items)} başarılı")
+            if failed:
+                self.error(f"{len(failed)} öğe işlenemedi:\n" + "\n".join(f"{n}: {t}" for n, t in failed[:15]))
+        return self.run(f"{tool.title} çalışıyor…", lambda: tools.batch(key, values, dlg.key, items, folder, self.report), done)
+
+    # --- model, Python, eklenti
+    def new_model(self, model=None):
+        win = ModelWindow(self, model)
+        self.model_windows = [w for w in self.model_windows if w.isVisible()] + [win]
+        win.show()
+        return win
+
+    def model_from_history(self, entries):
+        if not entries:
+            return self.error("Geçmişte başarılı işlem yok.")
+        return self.new_model(mdl.from_history(entries))
+
+    def run_model(self, model, parent=None):
+        """Girdileri sorar, modeli arka planda çalıştırır."""
+        model = copy.deepcopy(model)
+        fields = []
+        for i in model["inputs"]:
+            if i["kind"] in tools.LAYERS:
+                pool = [l for l in self.layers if tools.fits(l, i["kind"])]
+                if not pool:
+                    return self.error(f"“{i['label']}” için haritada bir {tools.WHAT[i['kind']]} katmanı olmalı.")
+                pool.sort(key=lambda l: l.name != i["label"])
+                fields.append((i["id"], i["label"], "choice", [(l.name, l) for l in pool]))
+            else:
+                fields.append((i["id"], i["label"], "number" if i["kind"] == "number" else "text", i["value"]))
+        writes = any(tools.get(s["tool"]).suffix for s in model["steps"])
+        if writes:
+            fields.append(("_folder", "Raster çıktı klasörü", "text", self.folder()))
+        dlg = FormDialog(parent or self, f"Modeli çalıştır: {model['name']}", fields)
+        if fields and dlg.exec() != QDialog.Accepted:
+            return None
+        v = dlg.values()
+        folder = v.pop("_folder", "")
+        if writes and not Path(folder).is_dir():
+            return self.error(f"Klasör yok: {folder}")
+        return self.run(f"{model['name']} çalışıyor…", lambda: mdl.run(model, v, folder, self.report), self.add_layers)
+
+    def show_python(self, text=None):
+        if not self.docks["Python"].isVisible():
+            self.docks["Python"].show()
+            self.resizeDocks([self.docks["Python"]], [280], Qt.Vertical)
+        self.docks["Python"].raise_()
+        if text is not None:
+            self.python.input.setPlainText(text)
+        self.python.input.setFocus()
+
+    def _script_busy(self, on):
+        """Betik çalışırken arayüzden düzenleme yapılmaz."""
+        for w in (self.menuBar(), self.centralWidget(), *self.findChildren(QToolBar), *(
+                d.widget() for t, d in self.docks.items() if t != "Python"), *self.model_windows, *self.layout_windows):
+            w.setEnabled(not on)
+        self.message.setText("Betik çalışıyor…" if on else "Betik bitti")
+        if not on:
+            self.sync()
+
+    def load_plugins(self):
+        """Yalnızca onaylanmış ve onaydan sonra değişmemiş eklentileri yükler."""
+        approved = approved_plugins(self.settings.value("eklentiler"))
+        self.plugin_state = {}
+        for name, mark in approved.items():
+            path = self.plugin_folder / name
+            if not path.is_file():
+                continue
+            if script.fingerprint(path) != mark:
+                self.plugin_state[name] = "değişmiş, yüklenmedi"
+                continue
+            try:
+                self.plugin_state[name] = f"{script.load_plugin(path)} araç"
+            except core.PaftaError as exc:
+                self.plugin_state[name] = "hata"
+                self.message.setText(str(exc).splitlines()[0])
+        self.toolbox.fill()
+
+    def edit_plugins(self):
+        approved = approved_plugins(self.settings.value("eklentiler"))
+        dlg = PluginDialog(self, self.plugin_folder, approved, self.plugin_state)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        for name in approved:
+            script.unload_plugin(Path(name).stem)
+        chosen, problems = {}, []
+        self.plugin_state = {}
+        for name in sorted(dlg.checked()):
+            path = self.plugin_folder / name
+            try:
+                self.plugin_state[name] = f"{script.load_plugin(path)} araç"
+                chosen[name] = script.fingerprint(path)
+            except (core.PaftaError, OSError) as exc:
+                problems.append(str(exc))
+        self.settings.setValue("eklentiler", json.dumps(chosen))
+        self.toolbox.fill()
+        if problems:
+            self.error("\n\n".join(problems))
+        else:
+            self.message.setText(f"{len(chosen)} eklenti etkin")
 
     # --- görünüm
     def zoom_all(self):
@@ -1655,6 +1748,7 @@ class MainWindow(QMainWindow):
             self.maps, self.map_index = [MapDoc("Harita 1")], 0
             self.project_path, self.modified, self.layouts = None, False, []
             self.history.drop()
+            self.log.load([])
             self._tabs()
             self.sync()
 
@@ -1674,6 +1768,7 @@ class MainWindow(QMainWindow):
             maps, missing, self.layouts, active = result
             self.maps, self.map_index = [MapDoc(*m) for m in maps], active
             self.history.drop()
+            self.log.load(core.project_history(path))
             for layer in self.all_layers():
                 layer.history = self.history
             self.project_path, self.modified = str(path), False
@@ -1695,7 +1790,7 @@ class MainWindow(QMainWindow):
             self.maps[self.map_index].view = list(map(float, self.canvas.extent()))
             first, *rest = self.maps
             core.save_project(path, first.layers, first.crs, first.view, self.layouts, first.name,
-                              [(m.name, m.layers, m.crs, m.view) for m in rest], self.map_index)
+                              [(m.name, m.layers, m.crs, m.view) for m in rest], self.map_index, self.log.entries)
         except (core.PaftaError, OSError) as exc:
             self.error(f"Proje kaydedilemedi.\n{exc}")
             return False
@@ -1705,7 +1800,7 @@ class MainWindow(QMainWindow):
         return True
 
     def closeEvent(self, e):
-        if self._job:
+        if self._job or self.python.job:
             self.error("Bir işlem sürüyor. Bitince kapatabilirsin.")
             e.ignore()
         elif self.ok_to_discard():
@@ -1715,26 +1810,17 @@ class MainWindow(QMainWindow):
             e.ignore()
 
 
-A, B = ("a", "Katman", "layer", None), ("b", "Diğer katman", "layer", None)
-TOOLS = {
-    "buffer": ("Tampon bölge", "Nesnelerin çevresinde verilen uzaklıkta alan oluşturur.",
-               [A, ("metres", "Uzaklık (m)", "number", 100.0), ("merge", "Sonuçları birleştir", "check", False)], core.buffer),
-    "clip": ("Kes", "Katmanı diğer katmanın sınırına göre keser.", [A, B], core.clip),
-    "intersection": ("Kesişim", "Ortak bölgeleri iki katmanın öznitelikleriyle çıkarır.", [A, B],
-                     lambda a, b: core.overlay(a, b, "intersection")),
-    "union": ("Birleşim", "İki alan katmanını tüm parçalarıyla üst üste bindirir.", [A, B],
-              lambda a, b: core.overlay(a, b, "union")),
-    "difference": ("Fark", "Diğer katmanla örtüşen bölgeleri siler.", [A, B],
-                   lambda a, b: core.overlay(a, b, "difference")),
-    "dissolve": ("Kaynaştır", "Aynı değere sahip nesneleri tek nesnede toplar.",
-                 [A, ("field", "Gruplama alanı", "field", None)], core.dissolve),
-    "sjoin": ("Konuma göre birleştir", "Kesişen nesnelerin özniteliklerini ekler.", [A, B], core.spatial_join),
-    "merge": ("Katmanları birleştir", "İki katmanın kayıtlarını tek katmanda toplar.", [A, B], core.merge),
-    "centroid": ("Alan içi nokta", "Her nesne için içinde kalan bir nokta üretir.", [A], core.centroid),
-    "measures": ("Alan ve uzunluk ekle", "Elipsoit üzerinde m² ve m değerlerini tabloya ekler.", [A], core.add_measures),
-    "reproject": ("Koordinat dönüştür", "Koordinatları başka bir sisteme çevirir.",
-                  [A, ("crs", "Hedef EPSG kodu", "text", "5254")], core.reproject),
-}
+def plugin_folder():
+    return Path(QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation)) / "Pafta" / "eklentiler"
+
+
+def approved_plugins(text):
+    """Ayarlardaki {dosya adı: onaylanan içeriğin özeti}"""
+    try:
+        found = json.loads(text or "{}")
+        return found if isinstance(found, dict) else {}
+    except (TypeError, ValueError):
+        return {}
 
 
 def copy_layer(layer):
@@ -1779,11 +1865,19 @@ def self_test():
         dem, spots = core.open_raster(tmp / "t.tif"), core.Layer("n", core.centroid(core.buffer(data, 10)))
         for key, values in {"slope": {"unit": "derece", "z": 1.0}, "accumulation": {}, "contours": {"interval": 5.0, "base": 0.0, "smooth": 1.0},
                             "cost": {"v": spots, "t": spots}, "distance": {"v": spots, "cell": 10.0, "margin": 50.0}}.items():
-            assert rastertools.execute(key, {"r": dem, **values}, str(tmp / f"{key}.tif"))
+            assert tools.execute("raster_" + key, values if key == "distance" else {"r": dem, **values}, str(tmp / f"{key}.tif"))
         pts = data.sample(4, replace=True).reset_index(drop=True).set_geometry(shapely.points([5e5, 5e5, 5e5 + 90, 5e5 + 80], [44e5, 44e5 + 90, 44e5, 44e5 + 80]), crs=5254)
-        for method in rastertools.raster.INTERPOLATION:
-            rastertools.raster.interpolate(core.Layer("p", pts), tmp / "i.tif", "n", 10.0, method)
-        rastertools.raster.density(core.Layer("p", pts), tmp / "y.tif", 10.0, 50.0)
+        for method in raster.INTERPOLATION:
+            raster.interpolate(core.Layer("p", pts), tmp / "i.tif", "n", 10.0, method)
+        raster.density(core.Layer("p", pts), tmp / "y.tif", 10.0, 50.0)
+        m = mdl.new()
+        m["inputs"].append({"id": "g", "label": "g", "kind": "vector", "value": None})
+        m["steps"].append({"id": "s", "label": "s", "tool": "buffer", "values": {"a": {"from": "g"}, "metres": 5.0}, "keep": True})
+        ModelWindow(win, m).view.grab()
+        api = script.Api(folder=tmp)
+        api.ekle(copy_layer(layer), "g")
+        exec(mdl.to_python(m), {"pafta": api})
+        assert api.katmanlar() == ["g", "s"]
         import psycopg
         assert psycopg.pq.__impl__ == "binary"
         win.canvas.stop()
@@ -1804,6 +1898,15 @@ def self_test_online():
 
 
 def main():
+    if "--betik" in sys.argv:
+        rest = sys.argv[sys.argv.index("--betik") + 1:]
+        if not rest:
+            return 2
+        QCoreApplication([])
+        folder = plugin_folder()
+        approved = approved_plugins(QSettings("Pafta", "Pafta").value("eklentiler"))
+        good = [folder / n for n, mark in approved.items() if (folder / n).is_file() and script.fingerprint(folder / n) == mark]
+        return script.run_file(rest[0], rest[1:], good)
     if "--self-test-online" in sys.argv:
         self_test_online()
         return 0
@@ -1815,6 +1918,7 @@ def main():
     app.setApplicationName("Pafta")
     app.setFont(QFont("Segoe UI" if sys.platform == "win32" else "DejaVu Sans", 9))
     win = MainWindow()
+    win.load_plugins()
     win.show()
     if sys.argv[1:]:
         win.open_paths(sys.argv[1:])

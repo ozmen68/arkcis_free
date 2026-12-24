@@ -8,7 +8,7 @@ from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 from shapely.geometry import Point, box
 
-from pafta import core, rastertools, widgets
+from pafta import core, rastertools, tools, widgets
 from pafta import window as w
 from pafta import symbology
 from test_raster import X, Y, dem, grid, vec
@@ -55,7 +55,7 @@ def test_every_tool_from_the_menu(win, tmp_path, monkeypatch, key):
         return QDialog.Accepted
     monkeypatch.setattr(widgets.FormDialog, "exec", accept)
     before = len(win.layers)
-    win.run_raster_tool(key)
+    win.run_tool("raster_" + key)
     wait_job(win)
     assert errors == []
     added = len(win.layers) - before
@@ -88,19 +88,19 @@ def test_output_file_is_protected(win, tmp_path, monkeypatch):
     monkeypatch.setattr(win, "error", errors.append)
 
     def accept(dlg):
-        dlg.widgets["path"].edit.setText(path["p"])
+        dlg.widgets["cikti"].edit.setText(path["p"])
         return QDialog.Accepted
     monkeypatch.setattr(widgets.FormDialog, "exec", accept)
-    win.run_raster_tool("slope")
+    win.run_tool("raster_slope")
     assert "açık bir katman" in errors.pop()
     other = tmp_path / "eski.tif"
     other.write_bytes(b"onemli")
     path["p"] = str(tmp_path / "eski")
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.No)
-    win.run_raster_tool("slope")
+    win.run_tool("raster_slope")
     assert other.read_bytes() == b"onemli" and len(win.layers) == 1
     with pytest.raises(core.PaftaError):
-        rastertools.execute("warp", {"r": z, "crs": "", "cell": 0.0001, "method": "en yakın (sınıflı veri)"}, str(other))
+        tools.execute("raster_warp", {"r": z, "crs": "", "cell": 0.0001, "method": "en yakın (sınıflı veri)"}, str(other))
     assert other.read_bytes() == b"onemli" and not list(tmp_path.glob(".*"))
 
 
@@ -114,5 +114,5 @@ def test_missing_layers_are_explained(win, monkeypatch):
     errors = []
     monkeypatch.setattr(win, "error", errors.append)
     for key in rastertools.TOOLS:
-        win.run_raster_tool(key)
+        win.run_tool("raster_" + key)
     assert len(errors) == len(rastertools.TOOLS)

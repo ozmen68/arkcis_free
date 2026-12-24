@@ -425,6 +425,11 @@ def _points_from_table(df):
     return gpd.GeoDataFrame(df, geometry=gpd.GeoSeries([None] * len(df), index=df.index))
 
 
+def fold(text):
+    """Aramada büyük/küçük harf ve Türkçe karakter farkını yok sayar."""
+    return str(text).translate(str.maketrans("İIıŞşĞğÜüÖöÇç", "iiissgguuoocc")).lower()
+
+
 def is_number(values):
     return pd.api.types.is_numeric_dtype(values.dtype) and not pd.api.types.is_bool_dtype(values.dtype)
 
@@ -654,7 +659,7 @@ def location_mask(a, b, predicate="intersects"):
 
 
 # --- proje ----------------------------------------------------------------
-def save_project(path, layers, crs, extent, layouts=(), name="Harita 1", others=(), active=0):
+def save_project(path, layers, crs, extent, layouts=(), name="Harita 1", others=(), active=0, history=()):
     """`others`: ilk harita dışındaki haritalar, (ad, katmanlar, crs, görünüm) olarak."""
     path = Path(path)
     groups = [layers, *(o[1] for o in others)]
@@ -693,12 +698,21 @@ def save_project(path, layers, crs, extent, layouts=(), name="Harita 1", others=
     ends = np.cumsum([len(g) for g in groups])
     parts = [items[e - len(g):e] for e, g in zip(ends, groups)]
     body = {"pafta": 1, "name": name, "crs": crs.to_wkt() if crs else None, "extent": extent, "layers": parts[0],
-            "layouts": list(layouts), "active": active,
+            "layouts": list(layouts), "active": active, "history": list(history),
             "maps": [{"name": n, "crs": c.to_wkt() if c else None, "extent": e, "layers": part}
                      for (n, _, c, e), part in zip(others, parts[1:])]}
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(body, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, path)
+
+
+def project_history(path):
+    """Projedeki işlem geçmişi."""
+    try:
+        found = json.loads(Path(path).read_text(encoding="utf-8")).get("history", [])
+        return found if isinstance(found, list) else []
+    except (ValueError, AttributeError, OSError):
+        return []
 
 
 def project_servers(path):
