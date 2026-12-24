@@ -2161,7 +2161,12 @@ def main():
         self_test_online()
         return 0
     if "--self-test" in sys.argv:
-        self_test()
+        try:
+            self_test()
+        except Exception:       # penceresiz pakette hata kutusu açılıp beklemesin
+            import traceback
+            Path("pafta_deneme.log").write_text(traceback.format_exc(), encoding="utf-8")
+            return 1
         return 0
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
