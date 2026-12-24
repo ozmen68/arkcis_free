@@ -660,8 +660,9 @@ class CheckList(QListWidget):
 class SaveBox(QWidget):
     """Dosya yolu ve “Gözat” düğmesi."""
 
-    def __init__(self, path, pattern):
+    def __init__(self, path, pattern, how="save"):
         super().__init__()
+        self.how = how
         self.edit, self.pattern = QLineEdit(path), pattern
         self.confirmed = None
         row = QHBoxLayout(self)
@@ -672,7 +673,12 @@ class SaveBox(QWidget):
         row.addWidget(button)
 
     def browse(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Çıktı dosyası", self.edit.text(), self.pattern)
+        if self.how == "folder":
+            path = QFileDialog.getExistingDirectory(self, "Klasör", self.edit.text())
+        elif self.how == "open":
+            path, _ = QFileDialog.getOpenFileName(self, "Dosya seç", self.edit.text(), self.pattern)
+        else:
+            path, _ = QFileDialog.getSaveFileName(self, "Çıktı dosyası", self.edit.text(), self.pattern)
         if path:
             self.edit.setText(path)
             self.confirmed = path  # üzerine yazma sorusunu dosya penceresi sordu
@@ -702,6 +708,10 @@ class FormDialog(QDialog):
                 w = ColorButton(arg)
             elif kind == "save":
                 w = SaveBox(*arg)
+            elif kind == "open":
+                w = SaveBox(*arg, how="open")
+            elif kind == "folder":
+                w = SaveBox(arg, "", how="folder")
             elif kind == "checks":
                 w = CheckList(arg)
             elif kind == "lines":

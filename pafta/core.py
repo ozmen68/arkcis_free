@@ -38,6 +38,9 @@ OTHER_COLOR = "#a0a0a0"
 DEFAULT_VIEW = (25.5, 35.6, 45.0, 42.3)  # Türkiye; dünya ölçekli çevrimiçi katmanların ilk görünümü
 
 
+progress = [lambda text: None]      # uzun araçlar ilerlemeyi buradan bildirir; arayüz işi başlatırken değiştirir
+
+
 class PaftaError(Exception):
     """Kullanıcıya olduğu gibi gösterilebilen hata."""
 

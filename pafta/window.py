@@ -2,6 +2,7 @@
 import copy
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -24,7 +25,7 @@ from . import raster, script, tools
 from .georefui import GeorefWindow
 from .layoutui import LayoutWindow
 from .modelui import ModelWindow
-from . import droneui
+from . import deepui, droneui
 from .shareui import FlowPanel, Sharing
 from .timeui import TimeBar
 from .toolui import BatchDialog, History, PluginDialog, PythonPanel, Toolbox, ToolForm
@@ -151,6 +152,10 @@ class MainWindow(QMainWindow):
         self.flow = FlowPanel(self)
         flow = QScrollArea(widgetResizable=True, frameShape=QScrollArea.NoFrame)
         flow.setWidget(self.flow)
+        self.samples = deepui.SamplePanel(self)
+        samples = QScrollArea(widgetResizable=True, frameShape=QScrollArea.NoFrame)
+        samples.setWidget(self.samples)
+        self.canvas.modeChanged.connect(self.samples.mode_changed)
         self.route = RoutePanel(self)
         scroll = QScrollArea(widgetResizable=True, frameShape=QScrollArea.NoFrame)      # yazı tipi büyükse panel haritayı itmez, kayar
         scroll.setWidget(self.route)
@@ -165,6 +170,7 @@ class MainWindow(QMainWindow):
                                     ("İşlem geçmişi", self.log, Qt.RightDockWidgetArea),
                                     ("Rota", scroll, Qt.RightDockWidgetArea),
                                     ("İş akışı", flow, Qt.RightDockWidgetArea),
+                                    ("Örnek alanlar", samples, Qt.RightDockWidgetArea),
                                     ("Python", self.python, Qt.BottomDockWidgetArea)):
             dock = QDockWidget(title, self)
             dock.setObjectName(title)
@@ -172,7 +178,7 @@ class MainWindow(QMainWindow):
             self.addDockWidget(area, dock)
             self.docks[title] = dock
         self.tabifyDockWidget(self.docks["Araç kutusu"], self.docks["İşlem geçmişi"])
-        for title in ("Öznitelik tablosu", "Nesne bilgisi", "Araç kutusu", "İşlem geçmişi", "Rota", "İş akışı", "Python"):
+        for title in ("Öznitelik tablosu", "Nesne bilgisi", "Araç kutusu", "İşlem geçmişi", "Rota", "İş akışı", "Örnek alanlar", "Python"):
             self.docks[title].hide()
         self.resizeDocks([self.docks["Katmanlar"]], [260], Qt.Horizontal)
 
@@ -291,6 +297,9 @@ class MainWindow(QMainWindow):
             if family == "Görüntü":
                 act(m, "Drone fotoğraflarını işle…", lambda: droneui.open_dialog(self))
                 act(m, "Coğrafi referansla…", self.georeference)
+                act(m, "Örnek alanlar", self.show_samples)
+                act(m, "Derin öğrenme modeli eğit…", lambda: deepui.open_train(self, self.samples.layer()))
+                act(m, "Eğitim örneklerini dışa aktar…", lambda: deepui.open_export(self, self.samples.layer()))
             if family == "Ağ ve konum":
                 act(m, "Haritada rota çiz", lambda: self.modes["route"].trigger(), "Ctrl+R")
             if family == "3B":
@@ -411,6 +420,7 @@ class MainWindow(QMainWindow):
 
     def _edited(self, text=""):
         self.touch()
+        self.samples.refresh(False)
         self.time.refresh()
         self.table.set_layer(self.current())
         self._show_handles()
@@ -487,7 +497,9 @@ class MainWindow(QMainWindow):
             if mode == "split":
                 n, total = edit.split_features(layer, edit.make_geometry("LineString", pts))
                 return f"{n} nesne {total} parçaya bölündü"
-            edit.add_features(layer, [edit.make_geometry(self.canvas.draw_kind, pts)])
+            edit.add_features(layer, [edit.make_geometry(self.canvas.draw_kind, pts)], values=self.samples.values(layer))
+            if self.samples.values(layer):
+                return f"{self.samples.name()} örneği eklendi"
             return "Nesne eklendi. Özniteliklerini tablodan doldurabilirsin"
         ok, text = self._try(work)
         if ok:
@@ -1081,6 +1093,7 @@ class MainWindow(QMainWindow):
         self.canvas.layers, self.canvas.crs = self.layers, self.crs
         self.crs_label.setText(f"  {core.crs_label(self.crs)}  ")
         self._title()
+        self.samples.sync()
         self.route.refresh()
         self.route.show_track()
         self.time.refresh()
@@ -1569,7 +1582,17 @@ class MainWindow(QMainWindow):
         def fail(text):
             self.log.add({**entry, "seconds": time.monotonic() - start, "error": text})
             self.error(text)
-        return self.run(f"{tool.title} çalışıyor…", lambda: tools.execute(key, v, path, None, rasters), done, fail)
+        stop = threading.Event() if tool.group.endswith("Derin öğrenme") else None
+
+        def work():
+            if stop is None:
+                return tools.execute(key, v, path, None, rasters)
+            core.progress[0] = deepui._reporter(self, stop)
+            try:
+                return tools.execute(key, v, path, None, rasters)
+            finally:
+                core.progress[0] = lambda text: None
+        return self.run(f"{tool.title} çalışıyor…", work, done, fail, cancel=stop.set if stop else None)
 
     def show_flow(self):
         dock = self.docks["İş akışı"]
@@ -1577,6 +1600,14 @@ class MainWindow(QMainWindow):
             dock.show()
             self.resizeDocks([dock], [320], Qt.Horizontal)
         dock.raise_()
+
+    def show_samples(self):
+        dock = self.docks["Örnek alanlar"]
+        if not dock.isVisible():
+            dock.show()
+            self.resizeDocks([dock], [330], Qt.Horizontal)
+        dock.raise_()
+        self.samples.sync()
 
     def show_route(self):
         dock = self.docks["Rota"]
@@ -2137,6 +2168,21 @@ def self_test():
         assert len(tools.execute("sector_ols", {"runway": way})[0].gdf) > 6
         assert len(tools.execute("sector_sheets", {"name": "I29-a1"})[0].gdf) == 1
         assert tools.execute("sector_seabed", {"r": core.open_raster(str(tmp / "kr.tif")), "fine": 2, "broad": 4}, str(tmp / "taban.tif"))[0].raster_classes
+        import torch
+        from . import classtools, deep
+        torch.set_num_threads(2)
+        dots = np.full((3, 256, 256), 90, "uint8")
+        squares = [(x, y) for x in range(12, 240, 36) for y in range(12, 240, 36)]
+        for x, y in squares:
+            dots[:, y:y + 14, x:x + 14] = 220
+        with rasterio.open(tmp / "kare.tif", "w", driver="GTiff", width=256, height=256, count=3, dtype="uint8", crs="EPSG:5254", transform=rasterio.transform.from_origin(5e5, 44e5, 1, 1)) as dst:
+            dst.write(dots)
+        photo = core.open_raster(str(tmp / "kare.tif"))
+        marks = core.Layer("k", gpd.GeoDataFrame({"s": ["kare"] * len(squares)}, geometry=[shapely.box(5e5 + x, 44e5 - y - 14, 5e5 + x + 14, 44e5 - y) for x, y in squares], crs=5254))
+        for task in (deep.OBJECT, deep.PIXEL):
+            deep.train(photo, marks, "s", tmp / f"{task}.onnx", task, epochs=1, size="Hafif (hızlı)", tile=64)
+        tools.execute("image_detect", {"r": photo, "model": str(tmp / f"{deep.OBJECT}.onnx"), "confidence": 90})
+        assert len(classtools.areas(tools.execute("image_pixels", {"r": photo, "model": str(tmp / f"{deep.PIXEL}.onnx")}, str(tmp / "dp.tif"))[0])) == 2
         import cv2
         from . import drone
         spots = (np.random.default_rng(0).random((60, 80)) * 255).astype("u1").repeat(8, 0).repeat(8, 1)

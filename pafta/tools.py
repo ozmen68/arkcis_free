@@ -248,7 +248,7 @@ def check(tool, values):
             v = arg[0][1] if v is None else next((d for t, d in arg if v in (t, d)), None)
             if v is None:
                 raise PaftaError(f"{where}: “{values[key]}” geçersiz. Seçenekler: {', '.join(t for t, _ in arg)}")
-        elif kind in ("formula", "file"):     # dosya türünde dördüncü değer yalnızca uzantıdır
+        elif kind in ("formula", "file", "open"):     # dosya türünde dördüncü değer yalnızca uzantıdır
             v = "" if v is None else str(v)
         else:
             v = str(arg or "") if v is None else str(v)

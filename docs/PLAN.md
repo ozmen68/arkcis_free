@@ -26,6 +26,7 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 11. Paylaşım ve iş akışı (Publisher, Data Interoperability, Data Reviewer, Workflow Manager) | Harita paketi, web yayını, veri dönüştürme, kalite denetimi, iş akışı | Hazır (0.11) |
 | 12. Sektör araçları (Indoors, Aviation, Maritime, Bathymetry, Linear Referencing, Topographic Mapping) | Bina içi, havacılık, denizcilik, batimetri, doğrusal referans, topoğrafik üretim | Hazır (0.12) |
 | 13. Drone (Reality) | Drone fotoğraflarından nokta bulutu, yüzey modeli ve ortofoto | Hazır (0.13) |
+| 14. Derin öğrenme ve sınıflandırma | Örnek çizme, model eğitme, nesne algılama, piksel ve nesne tabanlı sınıflandırma, doğruluk | Hazır (0.14) |
 
 Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pro/latest/get-started/overview-of-extensions-in-arcgis-pro.html) alındı. Aşama sırası bizim kararımız: sonraki aşamalar öncekilerin üzerine kurulur.
 
@@ -43,7 +44,8 @@ Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pr
 - Güneşlenme en çok 4 milyon hücreyle, TIN en çok 2 milyon noktayla çalışır.
 - Drone işleme, aşağı bakan fotoğraflar içindir. Ortofotoda bina arkasında kalan yerler ayrıca denetlenmez, yüksek yapıların kenarı kayabilir. Kaplamalı 3B ağ model (mesh) üretilmez.
 - Drone kotları kontrol noktası verilmezse fotoğraftaki GPS yüksekliğine dayanır; bu yükseklik metrelerce sapabilir. Tek hat halindeki uçuşlar kontrol noktası ister.
-- Derin öğrenme yalnızca hazır bir ONNX bölütleme modelini çalıştırır; model eğitmez, nesne algılama modellerini açmaz.
+- Derin öğrenme işlemcide çalışır; Windows paketinde ekran kartı hızlandırması yoktur. Hazır eğitilmiş model gelmez: ağ, senin örneklerinden sıfırdan öğrenir, bu yüzden genel amaçlı büyük modellerden daha çok örnek ister.
+- Başka yazılımların modellerinden YOLO (v5, v8 ve sonrası) ile bölütleme ağları ONNX olarak açılır. ArcGIS'in `.dlpk` paketleri açılmaz. Nokta bulutu ve video üzerinde derin öğrenme yoktur.
 - Rotada kavşaklardaki dönüş yasakları, canlı trafik, saat aralığı ve toplu taşıma hesaba katılmaz. Araç planı tek depoyla ve en fazla 400 siparişle çalışır.
 - Türkiye için hazır adres veritabanı yoktur; adres eşleme senin yer verinle, OpenStreetMap adresleriyle ya da çevrimiçi sunucuyla yapılır.
 - Modellerde döngü ve koşullu dal yoktur; bunlar Python betiğiyle yapılır.

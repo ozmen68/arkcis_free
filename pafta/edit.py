@@ -188,8 +188,8 @@ def make_geometry(kind, points):
     return geom
 
 
-def add_features(layer, geoms, rows=None):
-    """Yeni nesneleri ekler; `rows` verilirse öznitelikler o satırlardan kopyalanır."""
+def add_features(layer, geoms, rows=None, values=None):
+    """Yeni nesneleri ekler; `rows` verilirse öznitelikler o satırlardan kopyalanır, `values` alanlara yazılır."""
     old = layer.gdf
     name = old.geometry.name
     if rows is None:
@@ -203,6 +203,8 @@ def add_features(layer, geoms, rows=None):
         add = add.astype({c: old[c].dtype for c in layer.fields})
     else:
         add = old.iloc[rows].reset_index(drop=True)
+    for c, v in (values or {}).items():
+        add[c] = pd.Series([v] * len(add), index=add.index, dtype=old[c].dtype)
     add = add.set_geometry(gpd.GeoSeries(list(geoms), index=add.index, crs=old.crs).rename(name))
     if not len(old):
         out = add

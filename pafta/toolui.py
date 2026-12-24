@@ -53,6 +53,8 @@ class ToolForm(FormDialog):
                 fields.append((key, label, "number", 1.0))
             elif kind == "file":
                 fields.append((key, label, "save", ("", CLOUD_FILTER if arg == ".laz" else VECTOR_FILTER)))
+            elif kind == "open":
+                fields.append((key, label, "open", ("", arg)))
             elif kind == "formula":
                 if not rasters:
                     raise core.PaftaError(f"“{tool.title}” için haritada bir raster katmanı olmalı.")
@@ -127,6 +129,8 @@ class ToolForm(FormDialog):
                 w.setValue(float(v))
             elif hasattr(w, "setText"):
                 w.setText(str(v))
+            elif hasattr(w, "browse"):
+                w.edit.setText(str(v))
 
 
 class Toolbox(QWidget):

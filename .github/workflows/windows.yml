@@ -44,13 +44,13 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-      - run: pip install -r requirements.txt pytest pyinstaller onnx
+      - run: pip install -r requirements.txt pytest pyinstaller
       - run: python -m pytest -q
       - name: Paketi oluştur
         run: >
           pyinstaller --noconfirm --windowed --name Pafta
           --collect-all pyogrio --collect-all rasterio --collect-all pyproj --collect-all shapely
-          --collect-all psycopg --collect-all psycopg_binary --collect-submodules scipy --collect-submodules sklearn --collect-all onnxruntime --collect-all cv2 --collect-submodules skimage.morphology --collect-data skimage --add-data pafta/webmap.html:pafta
+          --collect-all psycopg --collect-all psycopg_binary --collect-submodules scipy --collect-submodules sklearn --collect-all onnxruntime --collect-all cv2 --collect-submodules onnx --hidden-import torch --collect-submodules skimage.morphology --collect-data skimage --add-data pafta/webmap.html:pafta
           --hidden-import lazrs --hidden-import csv --hidden-import sqlite3 --hidden-import statistics --hidden-import urllib.request
           --hidden-import xml.etree.ElementTree --hidden-import zipfile --hidden-import shutil --hidden-import glob
           --hidden-import random --hidden-import smtplib --hidden-import email.message --hidden-import scipy.stats
@@ -61,9 +61,9 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           $p = Start-Process dist/Pafta/Pafta.exe -ArgumentList '--self-test' -PassThru
-          $bitti = $p.WaitForExit(120000)
+          $bitti = $p.WaitForExit(240000)
           if (Test-Path pafta_deneme.log) { Get-Content pafta_deneme.log -Encoding utf8 }
-          if (-not $bitti) { $p.Kill(); throw 'Paket 2 dakikada yanıt vermedi' }
+          if (-not $bitti) { $p.Kill(); throw 'Paket 4 dakikada yanıt vermedi' }
           if ($p.ExitCode -ne 0) { throw "Paket denemesi başarısız: $($p.ExitCode)" }
           Copy-Item docs/ornek_betik.py betik.py
           $p = Start-Process dist/Pafta/Pafta.exe -ArgumentList '--betik','betik.py' -PassThru

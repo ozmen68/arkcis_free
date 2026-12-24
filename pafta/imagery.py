@@ -402,7 +402,7 @@ def cluster(layer, path, classes=6):
         return _write_classes(path, src, predict, [f"Sınıf {i}" for i in range(1, k + 1)])
 
 
-CLASSIFIERS = ("rastgele orman", "en büyük olasılık", "destek vektör", "en yakın ortalama")
+CLASSIFIERS = ("rastgele orman", "en büyük olasılık", "destek vektör", "en yakın ortalama", "en yakın komşu", "gradyan artırma")
 
 
 def _training(src, training, field):
@@ -451,35 +451,45 @@ def _unique_rows(v):
     return np.unique(v, axis=0, return_inverse=True)
 
 
-def classify(layer, path, training, field, method="rastgele orman"):
-    """Örnek alanlardan öğrenip bütün görüntüyü sınıflandırır."""
+def estimator(method, x, y, count):
+    """Ölçeklenmiş (piksel, bant) örnekler için boş sınıflandırıcı."""
     from sklearn.discriminant_analysis import QuadraticDiscriminantAnalysis
-    from sklearn.ensemble import RandomForestClassifier
-    from sklearn.neighbors import NearestCentroid
+    from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
     from sklearn.kernel_approximation import Nystroem
+    from sklearn.neighbors import KNeighborsClassifier, NearestCentroid
     from sklearn.pipeline import make_pipeline
     from sklearn.svm import LinearSVC
-    path = _target(path, layer)
+    if method == "en büyük olasılık" and min(np.bincount(y)[1:]) <= x.shape[1]:
+        raise PaftaError("En büyük olasılık için her sınıfta bant sayısından çok örnek gerekir. Örnek alanları büyüt.")
+    return {"rastgele orman": lambda: RandomForestClassifier(100, n_jobs=-1, random_state=0, min_samples_leaf=min(2, max(1, len(y) // 20))),
+            "en büyük olasılık": lambda: QuadraticDiscriminantAnalysis(priors=np.full(count, 1 / count), reg_param=1e-4),
+            # çekirdek yaklaşığı: tahmin süresi örnek sayısına bağlı kalmaz
+            "destek vektör": lambda: make_pipeline(Nystroem(gamma=1 / x.shape[1], n_components=min(200, len(x)), random_state=0), LinearSVC(C=10)),
+            "en yakın ortalama": NearestCentroid,
+            "en yakın komşu": lambda: KNeighborsClassifier(min(5, len(y)), algorithm="kd_tree" if x.shape[1] < 12 else "auto", n_jobs=-1),
+            "gradyan artırma": lambda: HistGradientBoostingClassifier(random_state=0, min_samples_leaf=min(20, max(1, len(y) // 10)))}[method]()
+
+
+def classify(layer, path, training, field, method="rastgele orman", other=None):
+    """Örnek alanlardan öğrenip bütün görüntüyü (ya da aynı bantlı `other` görüntüsünü) sınıflandırır."""
+    path = _target(path, layer, other)
     with _open(layer) as src:
         x, y, names = _training(src, training, field)
-        rng = np.random.default_rng(0)
-        most = 3000 if method == "destek vektör" else 20000  # sınıf başına
-        keep = np.concatenate([rng.permutation(np.flatnonzero(y == c))[:most] for c in np.unique(y)])
-        x, y = x[keep], y[keep]
-        mean, std = x.mean(0), np.where(x.std(0) > 0, x.std(0), 1)
-        if method == "en büyük olasılık" and min(np.bincount(y)[1:]) <= src.count:
-            raise PaftaError("En büyük olasılık için her sınıfta bant sayısından çok piksel gerekir. Örnek alanları büyüt.")
-        model = {"rastgele orman": lambda: RandomForestClassifier(100, n_jobs=-1, random_state=0, min_samples_leaf=2),
-                 "en büyük olasılık": lambda: QuadraticDiscriminantAnalysis(priors=np.full(len(names), 1 / len(names)), reg_param=1e-4),
-                 # çekirdek yaklaşığı: tahmin süresi örnek sayısına bağlı kalmaz
-                 "destek vektör": lambda: make_pipeline(Nystroem(gamma=1 / src.count, n_components=min(200, len(x)), random_state=0),
-                                                        LinearSVC(C=10)),
-                 "en yakın ortalama": NearestCentroid}[method]().fit((x - mean) / std, y)
+        bands = src.count
+    rng = np.random.default_rng(0)
+    most = {"destek vektör": 3000, "en yakın komşu": 5000}.get(method, 20000)  # sınıf başına
+    keep = np.concatenate([rng.permutation(np.flatnonzero(y == c))[:most] for c in np.unique(y)])
+    x, y = x[keep], y[keep]
+    mean, std = x.mean(0), np.where(x.std(0) > 0, x.std(0), 1)
+    model = estimator(method, x, y, len(names)).fit((x - mean) / std, y)
 
-        def predict(v):  # yinelenen piksel değerleri bir kez hesaplanır
-            unique, back = _unique_rows(v)
-            got = np.concatenate([model.predict((unique[i:i + 200_000] - mean) / std) for i in range(0, len(unique), 200_000)])
-            return got[back.ravel()]
+    def predict(v):  # yinelenen piksel değerleri bir kez hesaplanır
+        unique, back = _unique_rows(v)
+        got = np.concatenate([model.predict((unique[i:i + 200_000] - mean) / std) for i in range(0, len(unique), 200_000)])
+        return got[back.ravel()]
+    with _open(other or layer) as src:
+        if src.count != bands:
+            raise PaftaError(f"Örneklerin görüntüsünde {bands}, uygulanacak görüntüde {src.count} bant var. İkisi aynı olmalı.")
         return _write_classes(path, src, predict, names)
 
 
