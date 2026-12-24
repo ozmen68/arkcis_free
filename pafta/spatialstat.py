@@ -194,7 +194,7 @@ def local_moran(x, w, tries=999, alpha=0.05, correct=True, seed=0):
 
 
 HOT = ["Sıcak nokta %99", "Sıcak nokta %95", "Sıcak nokta %90", "Anlamlı değil", "Soğuk nokta %90", "Soğuk nokta %95", "Soğuk nokta %99"]
-HOT_COLORS = ["#b2182b", "#ef6548", "#fdbb84", "#f0f0ea", "#c6dbef", "#6baed6", "#2166ac"]
+HOT_COLORS = ["#b2182b", "#ef6548", "#fdbb84", "#c8ccd0", "#c6dbef", "#6baed6", "#2166ac"]
 
 
 def hot_spots(x, w, correct=True):

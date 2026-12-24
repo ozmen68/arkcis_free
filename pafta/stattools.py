@@ -85,7 +85,7 @@ def _lisa(v, p):
     d, x = ss._one(v["layer"], v["field"])
     i, pv, kind = ss.local_moran(x, ss.weights(d, v["near"], v["value"]), int(v["tries"]), correct=v["fdr"])
     out = Layer("Küme ve aykırı değerler", _back(d, v["layer"], {"yerel_I": i, "p_benzetim": pv, "grup": kind}))
-    out.cat_field, out.cats = "grup", [[a, b] for a, b in zip(ss.GROUPS, ("#d7301f", "#2b6cb0", "#fdae84", "#9ecae1", "#e6e6e0"))]
+    out.cat_field, out.cats = "grup", [[a, b] for a, b in zip(ss.GROUPS, ("#d7301f", "#2b6cb0", "#fdae84", "#9ecae1", "#c8ccd0"))]
     return out
 
 
