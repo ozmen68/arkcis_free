@@ -49,13 +49,16 @@ jobs:
           PYTHONUTF8: "1"
         run: |
           $ErrorActionPreference = 'Stop'
-          gh release view --repo pal1000/mesa-dist-win --json tagName -q .tagName
-          gh release download --repo pal1000/mesa-dist-win --pattern '*release-msvc.7z' --output mesa.7z
+          gh release download 26.3.3 --repo pal1000/mesa-dist-win --pattern '*release-msvc.7z' --output mesa.7z
           if ($LASTEXITCODE -ne 0) { throw 'Mesa indirilemedi' }
-          Get-FileHash mesa.7z | Format-List
+          if ((Get-FileHash mesa.7z).Hash -ne '13E1EAC06EAE95235D9FC539479E76249AAE620073DB2A9F3724C25A4D92F48C') { throw 'Mesa dosyası beklenenden farklı' }
           7z x mesa.7z -omesa x64/opengl32.dll x64/libgallium_wgl.dll
           python -c "from pafta import scene3d; print('Mesa olmadan 3B:', scene3d.usable())"
           Copy-Item mesa/x64/*.dll (Split-Path (python -c "import sys; print(sys.executable)"))
+          Get-ChildItem -Recurse mesa | Format-Table FullName, Length
+          python -X faulthandler -m pafta --3b-dene
+          "Doğrudan deneme çıkış kodu: $LASTEXITCODE"
+          python -c "import ctypes; g = ctypes.WinDLL('opengl32.dll'); b = ctypes.create_unicode_buffer(400); ctypes.windll.kernel32.GetModuleFileNameW(ctypes.c_void_p(g._handle), b, 400); print(b.value)"
           python -c "from pafta import scene3d; print('Mesa ile 3B:', scene3d.usable()); assert scene3d.usable()"
           if ($LASTEXITCODE -ne 0) { throw 'Mesa ile 3B sahne çalışmadı' }
       - run: python -m pytest -q
