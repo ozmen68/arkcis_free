@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import core, edit, imagetools, nettools, network, rastertools, stattools, tools3d
+from . import core, edit, imagetools, nettools, network, rastertools, sectortools, stattools, tools3d
 from .core import Layer, PaftaError
 
 LAYERS = ("raster", "vector", "points", "roads", "polygons", "table", "cloud")
@@ -148,8 +148,9 @@ for _prefix, _family, _items in (("raster_", "Raster: ", rastertools.TOOLS), ("i
                                  ("3d_", "3B: ", tools3d.TOOLS), ("stat_", "İstatistik: ", stattools.TOOLS)):
     for _key, (_group, _title, _note, _params, _fn, _suffix, _ramp) in _items.items():
         register(Tool(_prefix + _key, _family + _group, _title, _note, _params, _fn, _suffix, _ramp))
-for _key, (_group, _title, _note, _params, _fn) in nettools.TOOLS.items():
-    register(Tool("net_" + _key, "Ağ ve konum: " + _group, _title, _note, _params, lambda v, p, fn=_fn: fn(v)))
+for _prefix, _family, _items in (("net_", "Ağ ve konum: ", nettools.TOOLS), ("sector_", "Sektör: ", sectortools.TOOLS)):
+    for _key, (_group, _title, _note, _params, _fn) in _items.items():
+        register(Tool(_prefix + _key, _family + _group, _title, _note, _params, lambda v, p, fn=_fn: fn(v)))
 
 
 def get(tool_id):
@@ -185,7 +186,7 @@ def suggested_cell(layer, metres=False):
 
 
 def field_names(layer, kind):
-    return [str(f) for f in layer.fields if not kind.startswith(("number_field", "fields")) or core.is_number(layer.gdf[f])]
+    return [str(f) for f in layer.fields if not kind.startswith(("number_field", "fields:")) or core.is_number(layer.gdf[f])]
 
 
 def check(tool, values):

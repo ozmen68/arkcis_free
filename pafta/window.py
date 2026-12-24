@@ -284,7 +284,7 @@ class MainWindow(QMainWindow):
 
         m = self.menuBar().addMenu("Raster")
         groups = {}
-        for family in ("Raster", "Görüntü", "Ağ ve konum", "3B", "İstatistik"):
+        for family in ("Raster", "Görüntü", "Ağ ve konum", "3B", "İstatistik", "Sektör"):
             if family != "Raster":
                 m = self.menuBar().addMenu(family)
             if family == "Görüntü":
