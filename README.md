@@ -26,9 +26,9 @@ Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarım
 - **Radar:** Sentinel-1 GRD kalibrasyonu, konumlandırma ve yükseklik verisiyle arazi düzeltmesi, benek süzgeçleri (Lee, geliştirilmiş Lee, Frost, gamma MAP, çok tarihli), dB, bileşim, su ve taşkın haritası.
 - **Hiperspektral:** tayf eşleştirme, hedef arama (ACE, MF), karışım çözme, MNF, sıra dışı piksel (RX), süreklilik giderme, tayf tablosu.
 - **Değişim:** CVA, IR-MAD ve radar log oranı, ışınım eşitleme, zaman serisi eğilimi.
-- **Drone:** GPS konumlu drone fotoğraflarından nokta bulutu (.laz), yüzey modeli ve ortofoto (Görüntü menüsünde). İsteğe bağlı yer kontrol noktaları, kamera kalibrasyonu, fotoğraf başına hata tablosu.
+- **Drone:** GPS konumlu drone fotoğraflarından nokta bulutu (.laz), yüzey modeli, ortofoto ve fotoğraf kaplamalı 3B model (.glb ve .obj) (Görüntü menüsünde). İsteğe bağlı yer kontrol noktaları, kamera kalibrasyonu, fotoğraf başına hata tablosu.
 - **Ağ ve konum:** 14 araç ve haritaya tıklayarak rota çizen panel. Rota ve yol tarifi, en iyi durak sırası, hizmet alanı, en yakın tesis, maliyet matrisi, tesis yeri seçimi, araç rotaları, ağ denetimi; internetsiz ya da çevrimiçi adres eşleme; dengeli bölge tasarımı, Huff pazar payı, Thiessen alanları, alana göre özet.
-- **3B:** 18 araç, 3B sahne ve kesit penceresi. Sahnede harita araziye serilir, binalar kat ya da yükseklik alanıyla yükselir, 3B yüzeyler ve nokta bulutları kendi yüksekliğiyle görünür; resim ve glTF olarak kaydedilir. TIN, kazı ve dolgu hacmi, kesit, görüş hattı, görünür alan, güneşlenme; LiDAR'da zemin ayırma, arazi ve yüzey modeli, bina çıkarma, kesme ve süzme.
+- **3B:** 18 araç, 3B sahne ve kesit penceresi. Sahnede harita araziye serilir, binalar kat ya da yükseklik alanıyla yükselir, 3B yüzeyler ve nokta bulutları kendi yüksekliğiyle görünür; resim ve glTF olarak kaydedilir. Sahnenin içinde nesne seçme, bina, çizgi ve nokta çizme, taşıma, yükseltme, silme ve geri alma; gölgeler, tarih ve saate göre güneş; kamera kareleri, çevresinde dönme, hat boyunca uçuş ve MP4/GIF kaydı. TIN, kazı ve dolgu hacmi, kesit, görüş hattı, görünür alan, güneşlenme; LiDAR'da zemin ayırma, arazi ve yüzey modeli, bina çıkarma, kesme ve süzme.
 - **İstatistik:** 14 araç. Kriging (hata yüzeyi ve çapraz doğrulamayla), mekânsal özilinti, sıcak nokta (Gi*), yerel Moran, Ripley K, dağılım ölçüleri, yoğunluğa ve benzerliğe göre kümeleme, regresyon, yerel regresyon (GWR), rastgele orman, uzay-zaman sıcak noktaları.
 - **Grafikler ve zaman:** haritayla ortak seçimli 7 grafik türü (histogram, çubuk, saçılım, zaman çizgisi, kutu, ısı tablosu, normal dağılım denetimi); PNG, SVG ve CSV çıktısı. Zaman çubuğu tarihli katmanları adım adım oynatır, GIF olarak kaydeder.
 - **Paylaşım:** haritaları, verileri ve sayfaları tek dosyada toplayan proje paketi; tarayıcıda açılan tek dosyalık web haritası; ağda WMS ve OGC API - Features yayını; katman görünümü dosyaları.
@@ -82,6 +82,7 @@ Testler: `pip install pytest`, ardından `python -m pytest`. PostGIS testleri i�
 - `pafta/imagery.py`, `pafta/imagetools.py`, `pafta/georefui.py`: görüntü işleme, araçları ve coğrafi referanslama penceresi
 - `pafta/surface.py`, `pafta/cloud.py`, `pafta/multipatch.py`: TIN, hacim, görünürlük; nokta bulutu; ArcGIS'in 3B yüzeyleri
 - `pafta/tools3d.py`, `pafta/scene3d.py`, `pafta/sceneui.py`: 3B araçları, sahne motoru, sahne ve kesit pencereleri
+- `pafta/sceneedit.py`, `pafta/flight.py`, `pafta/meshmodel.py`: sahnede düzenleme; kamera yolu ve video; kaplamalı 3B model
 - `pafta/geostat.py`, `pafta/spatialstat.py`, `pafta/timestat.py`, `pafta/stattools.py`: kriging, mekânsal istatistik, zaman hesapları ve İstatistik menüsündeki araçlar
 - `pafta/charts.py`, `pafta/chartui.py`, `pafta/timeui.py`: grafik hesapları, grafik penceresi, zaman çubuğu
 - `pafta/package.py`, `pafta/webmap.py`, `pafta/webmap.html`, `pafta/server.py`: proje paketi, web haritası, ağda yayın

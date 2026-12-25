@@ -225,3 +225,19 @@ def test_film(tmp_path, ext):
     else:
         ok, img = cv2.VideoCapture(str(path)).read()
         assert ok and img.shape == (120, 160, 3) and img[60, 3, 2] > 200 and img[60, 100].max() < 40
+
+
+@needs_gl
+def test_many_selected_buildings_stay_quick(win, scene):  # noqa: F811
+    s = scene
+    many = vec(*[box(X + 20 + i % 60 * 6, Y + 20 + i // 60 * 6, X + 24 + i % 60 * 6, Y + 24 + i // 60 * 6) for i in range(1500)], yükseklik=[4.0] * 1500)
+    win.add_layers([many])
+    s.fill()
+    s.rebuild()
+    wait(win)
+    many.selected[:] = True
+    start = time.time()
+    s.editor.mark()
+    assert time.time() - start < 2 and s.about.text().startswith("1500")
+    s.editor.set_height(2, relative=True)
+    assert (many.gdf["yükseklik"] == 6).all() and win.errors == []

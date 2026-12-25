@@ -84,7 +84,11 @@ class Editor(QObject):
     def mark(self, shift=(0, 0), rise=0.0):
         """Seçili nesneleri sarı çizgiyle gösterir; sürüklerken yeni yerinde."""
         c, lines, at = [], [], 0
-        for layer, mode, value, rows in self.chosen():
+        found = self.chosen()
+        if sum(len(r) for *_, r in found) > 1000:       # çok nesnede çizgi yerine köşe noktaları
+            self.scene.overlay("seçim", self._dots(found, shift, rise))
+            return self.win.show_chosen()
+        for layer, mode, value, rows in found:
             tall = scene3d.heights_of(layer.gdf.iloc[rows], value) if mode == "extrude" else np.zeros(len(rows))
             for g, h in zip(layer.gdf.geometry.iloc[rows], tall):
                 if g is None or g.is_empty:
@@ -113,7 +117,22 @@ class Editor(QObject):
             single = all(len(l) == 1 for l in lines)
             mesh = scene3d.Mesh("seçim", c, lines=None if single else lines, colors=np.tile(np.array([255, 220, 0], "uint8"), (len(c), 1)), size=9 if single else 3)
         self.scene.overlay("seçim", mesh)
-        self.win.show_chosen()
+        return self.win.show_chosen()
+
+    def _dots(self, found, shift, rise):
+        out = []
+        for layer, mode, value, rows in found:
+            v, own = shapely.get_coordinates(layer.gdf.geometry.values[rows], include_z=True, return_index=True)
+            v = self._move(layer)(v)
+            v[:, :2] += shift
+            if mode == "extrude":
+                tall = np.nan_to_num(scene3d.heights_of(layer.gdf.iloc[rows], value))[own]
+                v[:, 2] = self.scene.model.height(*v[:, :2].T) + np.maximum(tall + rise, 0)
+            else:
+                v[:, 2] = np.nan_to_num(v[:, 2]) + rise
+            out.append(v)
+        v = np.vstack(out)
+        return scene3d.Mesh("seçim", v, colors=np.tile(np.array([255, 220, 0], "uint8"), (len(v), 1)), size=4) if len(v) else None
 
     # --- değişikliği uygula
     def refresh(self, layer, text=""):

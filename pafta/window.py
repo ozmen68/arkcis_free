@@ -2133,6 +2133,18 @@ def self_test():
             assert len(np.unique(scene.image(120, 90).reshape(-1, 3), axis=0)) > 5
             scene.export(tmp / "s.gltf")
             scene.close()
+        from . import flight, meshmodel
+        for ext in ("mp4", "gif"):
+            film = flight.Film(tmp / f"uçuş.{ext}", 160, 120)
+            for i in range(5):
+                film.add(np.full((120, 160, 3), 40 * i, "uint8"))
+            film.close()
+            assert (tmp / f"uçuş.{ext}").stat().st_size > 300
+        high = np.zeros((30, 30))
+        high[10:20, 10:20] = 5
+        v, f = meshmodel.triangulate(high, 1.0, 500)
+        meshmodel.write_glb(tmp / "m.glb", [(v, f, v[:, :2] / 30, np.full((8, 8, 3), 90, "uint8"))], 5254, (5e5, 44e5, 0))
+        assert meshmodel.is_model(core.open_vector(tmp / "m.glb"))
         r = np.random.default_rng(0)
         a, b = r.normal(size=80), r.normal(size=80)
         many = core.Layer("i", gpd.GeoDataFrame({"a": a, "b": b, "y": a - b + r.normal(size=80) * .1, "s": np.where(a > 0, "x", "z"), "t": pd.Timestamp("2024-01-01") + pd.to_timedelta(np.arange(80) * 3, "D")},

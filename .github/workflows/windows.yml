@@ -31,7 +31,7 @@ jobs:
       - run: python -c "from pafta import scene3d; assert scene3d.trial()"
         env:
           QT_QPA_PLATFORM: offscreen
-      - run: python -m pytest -q tests/test_postgis.py tests/test_scene.py tests/test_tools3d.py
+      - run: python -m pytest -q tests/test_postgis.py tests/test_scene.py tests/test_tools3d.py tests/test_sceneedit.py tests/test_meshmodel.py
         env:
           PAFTA_PG: localhost:5432:cbs:pafta:deneme
           QT_QPA_PLATFORM: offscreen
