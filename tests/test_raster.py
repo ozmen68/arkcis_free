@@ -6,7 +6,9 @@ import shapely
 from rasterio.transform import from_origin
 from shapely.geometry import LineString, Point, box
 
-from pafta import core, raster
+from scipy import ndimage
+
+from pafta import core, kernels, raster
 
 X, Y, CELL = 500000, 4400000, 10.0
 
@@ -218,24 +220,107 @@ def test_hydrology(tmp_path):
     assert ws["alan_km2"][0] == pytest.approx(acc.max() * 100 / 1e6) and ws.geometry[0].area == pytest.approx(acc.max() * 100)
 
 
-def test_flow_is_conserved_on_rough_ground(tmp_path):
-    from scipy import ndimage
+def flow_of(z):
+    h, w = z.shape
+    flat, code, acc = z.ravel().astype("f4"), np.zeros(z.size, "u1"), np.zeros(z.size, "u4")
+    kernels.fill(flat, h, w, np.zeros(z.size, "u1"))
+    kernels.directions(flat, h, w, 10, 10, code)
+    kernels.accumulate(flat, code, h, w, acc, np.zeros(z.size, "u1"))
+    return flat.reshape(h, w), code.reshape(h, w), acc.reshape(h, w)
+
+
+def rough():
     z = ndimage.gaussian_filter(np.random.default_rng(5).normal(0, 100, (300, 300)), 4).round(1)  # düzlük ve çukur dolu
     z[100:120, 100:120] = np.nan
-    to, code, _ = raster._receivers(z, 10, 10)
-    ok = np.isfinite(z).ravel()
-    acc = raster._accumulate(to, ok)
-    assert acc[ok & (to < 0)].sum() == ok.sum()  # bütün su çıkışa ulaşır: döngü ya da kayıp yok
-    assert ((code.ravel() > 0) == (to >= 0))[ok].all()
+    return z
+
+
+def test_flow_is_conserved_on_rough_ground():
+    z = rough()
+    filled, code, acc = flow_of(z)
+    ok = np.isfinite(z)
+    assert acc[ok & (code == 0)].sum() == ok.sum()  # bütün su çıkışa ulaşır: döngü ya da kayıp yok
     inner = np.zeros(z.shape, bool)
     inner[1:-1, 1:-1] = True
     inner[99:121, 99:121] = False
-    assert (to.reshape(z.shape)[inner] >= 0).all()
+    assert (code[inner] > 0).all()
+    r, c = np.nonzero(code)
+    drop = filled[r, c] - filled[r + kernels.DY[code[r, c]], c + kernels.DX[code[r, c]]]
+    assert (drop >= 0).all()
 
 
-def test_strahler(tmp_path):
+def test_fill_equals_reference():
+    from skimage.morphology import reconstruction
+    z = rough().astype("f4")
+    ok = np.isfinite(z)
+    mask = np.where(ok, z, np.nanmin(z) - 1)
+    edge = ~ndimage.binary_erosion(ok, np.ones((3, 3)), border_value=0)
+    want = reconstruction(np.where(edge | ~ok, mask, np.nanmax(z)), mask, method="erosion", footprint=np.ones((3, 3)))
+    assert np.array_equal(flow_of(z)[0][ok], want[ok])
+
+
+def test_plateau_drains_to_nearest_side():
+    z = np.full((9, 21), 5.0)
+    z[:, 0] = z[:, -1] = 1
+    z[0], z[-1] = 9, 9
+    code = flow_of(z)[1]
+    assert (code[1:-1, 1:10] == 5).all() and (code[1:-1, 11:20] == 1).all()  # yarısı batıya, yarısı doğuya
+
+
+def test_strahler():
     down = np.array([2, 2, 4, 4, -1, 4])  # 0,1 -> 2; 2,3,5 -> 4
-    assert [f.tolist() for f in raster._order(down, np.ones(6, bool))] == [[0, 1, 3, 5], [2], [4]]
+    order, feeds = kernels.strahler(down)
+    assert order.tolist() == [1, 1, 2, 1, 2, 1] and feeds.tolist() == [0, 0, 2, 0, 3, 0]
+    cells, starts = kernels.reaches(down, feeds)
+    assert [p.tolist() for p in np.split(cells, starts[1:])] == [[0, 2], [1, 2], [2, 4], [3, 4], [5, 4]]
+
+
+def test_cost_equals_graph(tmp_path):
+    from scipy import sparse
+    from scipy.sparse import csgraph
+    a = np.random.default_rng(2).uniform(0.1, 9, (40, 30))
+    a[10:30, 15] = np.nan
+    got = values(raster.cost_distance(dem(tmp_path, a), vec(Point(X + 5, Y + 5)), tmp_path / "c.tif"))
+    i, j, w = [], [], []
+    for r in range(40):
+        for c in range(30):
+            for d in range(1, 9):
+                y, x = r + kernels.DY[d], c + kernels.DX[d]
+                if 0 <= y < 40 and 0 <= x < 30 and np.isfinite(a[r, c] + a[y, x]):
+                    i.append(r * 30 + c), j.append(y * 30 + x), w.append((a[r, c] + a[y, x]) / 2 * CELL * np.hypot(y - r, x - c))
+    want = csgraph.dijkstra(sparse.csr_matrix((w, (i, j)), shape=(1200, 1200)), indices=39 * 30).reshape(40, 30)
+    assert np.allclose(got, np.where(np.isfinite(want), want, np.nan), rtol=1e-5, equal_nan=True)
+
+
+def test_distance_equals_reference(tmp_path):
+    spots = np.random.default_rng(4).uniform(0, 900, (15, 2)) + (X, Y)
+    got = values(raster.distance(vec(*map(Point, spots)), tmp_path / "d.tif", 7, 60))
+    assert np.allclose(got, ndimage.distance_transform_edt(got != 0) * 7, rtol=1e-5) and (got == 0).sum() == 15
+
+
+def test_big_rasters_in_pieces_and_on_disk(tmp_path, monkeypatch):
+    """Küçük parçalar ve geçici dosyayla bulunan sonuç, tek parçada bulunanla aynı olmalı."""
+    z = dem(tmp_path, rough())
+    spots = vec(*(Point(*p) for p in np.random.default_rng(1).uniform(200, 2800, (40, 2)) + (X, Y)), Point(X + 1503, Y + 1504).buffer(300))
+    classes = raster.reclassify(z, tmp_path / "k.tif", "-100 - 0 = 1\n0 - 100 = 2")
+
+    def everything(tag):
+        out = lambda n: tmp_path / f"{tag}{n}.tif"
+        rasters = [raster.fill_sinks(z, out(1)), raster.flow_direction(z, out(2)), raster.flow_accumulation(z, out(3)),
+                   raster.distance(spots, out(4), 10), raster.density(spots, out(5), 10, 200), raster.rasterize(spots, out(6), "n", 10),
+                   raster.cost_distance(raster.slope(z, out(7)), spots, out(8))]
+        return [values(r) for r in rasters], [raster.contours(z, 5), raster.contours(z, 5, 0, 2), raster.streams(z, 50),
+                                              raster.watershed(z, spots), raster.polygonize(classes)]
+    whole, shapes = everything("a")
+    monkeypatch.setattr(raster, "BLOCK", 64)
+    monkeypatch.setattr(raster, "_free_memory", lambda: 0)
+    parts, others = everything("b")
+    for a, b in zip(whole, parts):
+        assert np.allclose(a, b, rtol=1e-4, atol=1e-4, equal_nan=True)
+    for a, b in zip(shapes, others):
+        assert len(a) == len(b)
+        assert a.length.sum() == pytest.approx(b.length.sum(), rel=1e-6) and a.area.sum() == pytest.approx(b.area.sum(), rel=1e-9)
+        assert a.geometry.union_all().hausdorff_distance(b.geometry.union_all()) < 1e-3
 
 
 def test_limits(tmp_path):

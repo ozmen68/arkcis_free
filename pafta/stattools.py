@@ -44,12 +44,13 @@ def _hot_layer(name, gdf, field="sınıf"):
 # --- kriging
 def _krige(v, path):
     table, note, m = geostat.krige(v["v"], path, v["field"], v["cell"], v["shape"], v["kind"], v["what"], v["n"], v["reach"], v["angle"], v["ratio"],
-                                   v["limit"], (v["nugget"], v["sill"], v["range"]))
+                                   v["limit"], (v["nugget"], v["sill"], v["range"]), v["helper"], v["v2"], v["field2"])
     text = {"ortalama_hata": "0'a yakın olmalı: tahmin yanlı değil demektir", "KOKH": "tipik tahmin hatası, verinin biriminde; küçük olması iyidir",
             "ortalama_standart_hata": "modelin söylediği hata; KOKH'ye yakın olmalı", "ölçekli_KOKH": "1'e yakın olmalı: 1'den büyükse hata olduğundan küçük gösteriliyor",
-            "R2": "ölçülen ile tahmin edilenin uyumu"}
+            "R2": "ölçülen ile tahmin edilenin uyumu", "yardımsız_KOKH": "yardımcı veri kullanılmasaydı; KOKH bundan küçükse yardımcı veri işe yarıyor",
+            "ilişki": "ölçümle yardımcı veri arasında; -1 ya da 1'e yakınsa güçlü, 0'a yakınsa zayıf"}
     rows = [("Model", m.shape, "seçilen variogram"), ("Külçe", m.nugget, "çok yakın iki ölçüm arasındaki fark"), ("Kısmi eşik", m.sill, "uzaklıkla açıklanan değişim"),
-            ("Menzil (m)", m.reach, "bundan uzak noktalar ilişkisiz sayılır"), *((k, note[k], t) for k, t in text.items())]
+            ("Menzil (m)", m.reach, "bundan uzak noktalar ilişkisiz sayılır"), *((k, note[k], t) for k, t in text.items() if k in note)]
     cross = Layer("Çapraz doğrulama", table)
     cross.visible = False
     lags = _table("Variogram", pd.DataFrame({"uzaklık_m": m.lags, "yarı_varyans": m.gammas, "model": m.gamma(m.lags), "çift_sayısı": m.pairs}))
@@ -274,6 +275,8 @@ TOOLS = {
                ("what", "Sonuç", "choice", _choices(geostat.WHAT)), ("limit", "Eşik (olasılık için)", "number", 0.0), ("kind", "Yöntem", "choice", _choices(geostat.KINDS)),
                ("shape", "Variogram modeli", "choice", [("Otomatik (en iyi tahmin eden)", "Otomatik"), *((s, s) for s in geostat.SHAPES)]), ("n", "Komşu nokta sayısı", "number", 16.0),
                ("reach", "Variogramın bakacağı uzaklık (m, 0: kendiliğinden)", "number", 0.0), ("angle", "Uzun menzilin yönü (derece)", "number", 0.0),
+               ("helper", "Yardımcı raster (yardımcı rasterli yöntem için)", "raster", "Yok"), ("v2", "Yardımcı ölçümler (eş kriging için)", "vector", "Yok"),
+               ("field2", "Yardımcı değer alanı", "number_field:v2", "Yok"),
                ("ratio", "Kısa menzil / uzun menzil (1: yön yok)", "number", 1.0), ("range", "Elle menzil (m, 0: kendiliğinden)", "number", 0.0),
                ("nugget", "Elle külçe", "number", 0.0), ("sill", "Elle kısmi eşik", "number", 1.0)], _krige, "kriging", "value"),
     "moran": ("Desen", "Mekânsal özilinti (Moran I ve genel G)", "Benzer değerler haritada bir araya mı geliyor?", [L, F, *W], _moran, None, None),

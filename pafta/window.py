@@ -1693,7 +1693,12 @@ class MainWindow(QMainWindow):
         model = copy.deepcopy(model)
         fields = []
         for i in model["inputs"]:
-            if i["kind"] in tools.LAYERS:
+            each = i.get("each") or {}
+            if each.get("folder"):
+                fields.append((i["id"], f"{i['label']}: klasör", "folder", ""))
+            elif each.get("list"):
+                fields.append((i["id"], f"{i['label']}: değerler", "text", str(i["value"] or "")))
+            elif i["kind"] in tools.LAYERS:
                 pool = [l for l in self.layers if tools.fits(l, i["kind"])]
                 if not pool:
                     return self.error(f"“{i['label']}” için haritada bir {tools.WHAT[i['kind']]} katmanı olmalı.")
@@ -2152,7 +2157,11 @@ def self_test():
         for name, more in (("hot", {"field": "y"}), ("lisa", {"field": "y", "tries": 99}), ("groups", {"fields": ["a", "b"], "count": 3}), ("density", {"method": "HDBSCAN", "least": 5}),
                            ("regress", {"y": "y", "fields": ["a", "b"]}), ("gwr", {"y": "y", "fields": ["a"]}), ("forest", {"y": "s", "fields": ["a"]}), ("emerging", {"time": "t", "cell": 200})):
             assert tools.execute("stat_" + name, {"layer": many, **more})
-        assert tools.execute("stat_krige", {"v": many, "field": "y", "cell": 50}, str(tmp / "kr.tif"))[0].raster
+        for kind in ("ordinary", "bayes", "co"):
+            assert tools.execute("stat_krige", {"v": many, "field": "y", "cell": 50, "kind": kind, "v2": many, "field2": "a"}, str(tmp / f"kr_{kind}.tif"))[0].raster
+        m["inputs"][0]["each"] = {"by": "s"}
+        m["steps"][0]["when"] = {"of": "g", "measure": "count", "field": "", "op": ">", "value": "0"}
+        assert len(mdl.run(m, {"g": many}, str(tmp))[0].gdf) == 80
         win.layers, win.crs = [many], many.crs
         win.sync(0)
         chart = win.open_chart()
@@ -2194,7 +2203,7 @@ def self_test():
         assert len(tools.execute("sector_route_stations", {"routes": measured, "id": "ad"})[0].gdf) == 4
         assert len(tools.execute("sector_ols", {"runway": way})[0].gdf) > 6
         assert len(tools.execute("sector_sheets", {"name": "I29-a1"})[0].gdf) == 1
-        assert tools.execute("sector_seabed", {"r": core.open_raster(str(tmp / "kr.tif")), "fine": 2, "broad": 4}, str(tmp / "taban.tif"))[0].raster_classes
+        assert tools.execute("sector_seabed", {"r": core.open_raster(str(tmp / "kr_ordinary.tif")), "fine": 2, "broad": 4}, str(tmp / "taban.tif"))[0].raster_classes
         import torch
         from . import classtools, deep
         torch.set_num_threads(2)

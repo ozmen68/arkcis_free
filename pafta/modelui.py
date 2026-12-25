@@ -15,6 +15,19 @@ from .widgets import FormDialog
 W, H, PORT = 190, 52, 6
 INPUT_KINDS = [("Vektör katman", "vector"), ("Nokta katmanı", "points"), ("Çizgi katmanı", "roads"), ("Alan katmanı", "polygons"), ("Tablo", "table"), ("Nokta bulutu", "cloud"),
                ("Raster", "raster"), ("Sayı", "number"), ("Metin", "text")]
+REPEATS = [("Tekrarlama yok", None), ("Alanın her değeri için (ör. her il)", "by"), ("Her nesne için", "row"), ("Klasördeki her dosya için", "folder"),
+           ("Listedeki her değer için (5; 10; 20 ya da 0 - 100 : 10)", "list")]
+
+
+def repeats(kind):
+    """Bu türdeki girdide kullanılabilen tekrarlar."""
+    fit = {"list"} if kind in md.VALUE_KINDS else {"folder"} if kind in ("raster", "cloud") else {"by", "row", "folder"}
+    return [(t, k) for t, k in REPEATS if k is None or k in fit]
+
+
+def repeat_of(node):
+    each = node.get("each")
+    return None if not each else "list" if each.get("list") else "folder" if each.get("folder") else "by" if each.get("by") else "row"
 
 
 class Node(QGraphicsObject):
@@ -30,7 +43,7 @@ class Node(QGraphicsObject):
         self.setZValue(1)
 
     def boundingRect(self):
-        return QRectF(-PORT - 2, -2, W + 2 * PORT + 4, H + 4)
+        return QRectF(-PORT - 2, -2, W + 2 * PORT + 4, H + 10)
 
     def shape(self):
         path = QPainterPath()
@@ -47,8 +60,11 @@ class Node(QGraphicsObject):
         p.setRenderHint(QPainter.Antialiasing)
         fill = "#ffffff" if self.step else "#e2eef3"
         edge = "#c62828" if self.bad else "#14566b" if self.isSelected() else "#9fb0bd"
-        p.setPen(QPen(QColor(edge), 2 if self.isSelected() or self.bad else 1.2))
         p.setBrush(QColor(fill))
+        if self.data_["id"] in self.view.looped:      # üst üste kartlar: her turda yeniden çalışır
+            p.setPen(QPen(QColor("#9fb0bd"), 1))
+            p.drawRoundedRect(QRectF(6, 6, W, H), 6 if self.step else H / 2, 6 if self.step else H / 2)
+        p.setPen(QPen(QColor(edge), 2 if self.isSelected() or self.bad else 1.2))
         p.drawRoundedRect(QRectF(0, 0, W, H), 6 if self.step else H / 2, 6 if self.step else H / 2)
         inside = QRectF(12, 6, W - 24, H - 12)
         p.setPen(QColor("#1c2430"))
@@ -62,11 +78,14 @@ class Node(QGraphicsObject):
         if self.step:
             tool = tools.ALL.get(self.data_["tool"])
             sub = tool.title if tool else f"Araç yok: {self.data_['tool']}"
+            sub = f"Koşullu: {sub}" if self.data_.get("when") else f"Turlar bitince: {sub}" if self.data_.get("after") else sub
             sub = f"{sub} (haritaya eklenir)" if self.data_.get("keep") else sub
         else:
             sub = next(t for t, k in INPUT_KINDS if k == self.data_["kind"])
             value = self.data_["value"]
             sub = f"{sub}: {f'{value:g}' if isinstance(value, float) else value}" if self.data_["kind"] in md.VALUE_KINDS else f"Girdi: {sub.lower()}"
+            how = repeat_of(self.data_)
+            sub = {"by": f"Her “{(self.data_.get('each') or {}).get('by')}” için", "row": "Her nesne için", "folder": "Klasördeki her dosya", "list": f"Her değer: {self.data_['value']}"}.get(how, sub)
         p.drawText(inside, Qt.AlignLeft | Qt.AlignBottom, p.fontMetrics().elidedText(sub, Qt.ElideRight, int(inside.width())))
         p.setPen(QPen(QColor("#14566b"), 1.2))
         p.setBrush(QColor("#ffffff"))
@@ -94,11 +113,15 @@ class View(QGraphicsView):
         self.setBackgroundBrush(QBrush(QColor("#f4f6f8")))
         self.setDragMode(QGraphicsView.RubberBandDrag)
         self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
-        self.boxes, self.lines, self.model, self.drag = {}, [], None, None
+        self.boxes, self.lines, self.model, self.drag, self.looped = {}, [], None, None, set()
 
     def show_model(self, model, bad=()):
         self.model = model
         self.lines = []
+        try:
+            self.looped = {k for k, on in md.loops(model)[0].items() if on}
+        except PaftaError:      # yarım kalmış bağlantı ya da yüklü olmayan araç
+            self.looped = {i["id"] for i in model["inputs"] if i.get("each")}
         self.scene().clear()
         self.boxes = {}
         for n in [*model["inputs"], *model["steps"]]:
@@ -233,7 +256,7 @@ class StepForm(FormDialog):
                 fields.append((key, label, "lines" if kind in ("lines", "formula") else "text",
                                f"{text:g}" if isinstance(text, float) else str(text)))
         fields.append(("_keep", "Sonucu haritaya ekle", "check", bool(step.get("keep"))))
-        names = [f"{{{i['label']}}}" for i in model["inputs"] if i["kind"] in md.VALUE_KINDS]
+        names = [f"{{{i['label']}}}" for i in model["inputs"] if i["label"] in md._texts(model)]
         note = tool.note
         if any(p[2] == "formula" for p in tool.params):
             rasters = [f"[{n['label']}]" for n in others if md.produces(n) == "raster"]
@@ -270,6 +293,40 @@ class StepForm(FormDialog):
         rename(model, step, label, old)
 
 
+MEASURES = [("Nesne sayısı", "count"), ("Alanın toplamı", "sum"), ("Ortalama (alan ya da raster)", "mean"), ("En küçük (alan ya da raster)", "min"), ("En büyük (alan ya da raster)", "max")]
+
+
+class RuleForm(FormDialog):
+    """Adımın koşulu ve turlar bitince çalışıp çalışmayacağı."""
+
+    def __init__(self, parent, model, step):
+        others = [n for n in md.nodes(model).values() if n["id"] != step["id"]]
+        same = [n for n in others if md.produces(n) not in md.VALUE_KINDS and (md.produces(n) == "raster") == (md.produces(step) == "raster")]
+        when = step.get("when") or {}
+        fields = [("of", "Koşul neye bakacak?", "choice", [("Koşul yok, hep çalışsın", None), *((n["label"], n["id"]) for n in others)]),
+                  ("measure", "Ölçü (katman ve rasterde)", "choice", MEASURES), ("field", "Alan adı (nesne sayısı ve raster dışında)", "text", when.get("field", "")),
+                  ("op", "Karşılaştırma", "choice", [(o, o) for o in md.OPS]), ("value", "Değer ya da {girdi adı}", "text", when.get("value", "")),
+                  ("otherwise", "Koşul sağlanmazsa", "choice", [("Bu adımı ve ona bağlı adımları atla", None), *((f"Yerine şunu kullan: {n['label']}", n["id"]) for n in same)])]
+        self.loops = any(i.get("each") for i in model["inputs"])
+        if self.loops:
+            fields.append(("after", "Bütün turlar bitince bir kez çalışsın", "check", bool(step.get("after"))))
+        super().__init__(parent, f"Koşul: {step['label']}", fields, "Örnek: Eğim, en büyük, >, 30. Raster için hücre hücre koşul gerekiyorsa raster hesaplayıcıda if(…) kullan.", "Tamam")
+        for key, value in (("of", when.get("of")), ("measure", when.get("measure")), ("op", when.get("op")), ("otherwise", (step.get("otherwise") or {}).get("from"))):
+            if value is not None:
+                self.widgets[key].setCurrentIndex(max(0, self.widgets[key].findData(value)))
+
+    def store(self, step):
+        v = self.values()
+        for key in ("when", "otherwise", "after"):
+            step.pop(key, None)
+        if v["of"]:
+            step["when"] = {"of": v["of"], "output": 0, "measure": v["measure"], "field": v["field"].strip(), "op": v["op"], "value": v["value"].strip()}
+            if v["otherwise"]:
+                step["otherwise"] = {"from": v["otherwise"], "output": 0}
+        if v.get("after"):
+            step["after"] = True
+
+
 def rename(model, node, label, old=None):
     """Adı değiştirir; adı kullanan {…} ve […] göndermelerini de günceller."""
     label = "".join(c for c in label if c not in "{}[]@").strip() or node["label"]
@@ -278,6 +335,8 @@ def rename(model, node, label, old=None):
     if node["label"] == old:
         return
     for s in model["steps"]:
+        if s.get("when"):
+            s["when"]["value"] = str(s["when"]["value"]).replace(f"{{{old}}}", f"{{{node['label']}}}")
         for key, v in s["values"].items():
             if isinstance(v, str):
                 v = v.replace(f"{{{old}}}", f"{{{node['label']}}}")
@@ -307,7 +366,7 @@ class ModelWindow(QMainWindow):
         self.setCentralWidget(body)
         bar = self.addToolBar("Model")
         bar.setMovable(False)
-        for text, fn, key in (("Girdi ekle", self.add_input, None), ("Araç ekle", self.add_tool, None), ("Düzenle", self.edit_node, "F2"),
+        for text, fn, key in (("Girdi ekle", self.add_input, None), ("Araç ekle", self.add_tool, None), ("Düzenle", self.edit_node, "F2"), ("Koşul", self.edit_rule, "F3"),
                               ("Sil", self.delete, "Delete"), ("Geri al", self.undo, "Ctrl+Z"), ("Diz", self.tidy, None), (None,) * 3,
                               ("Çalıştır", self.run, "F5"), (None,) * 3, ("Aç", self.open, "Ctrl+O"), ("Kaydet", self.save, "Ctrl+S"),
                               ("Python'a aktar", self.export, None)):
@@ -350,25 +409,40 @@ class ModelWindow(QMainWindow):
 
     def add_input(self):
         dlg = FormDialog(self, "Girdi ekle", [("label", "Ad", "text", "girdi"), ("kind", "Tür", "choice", INPUT_KINDS),
-                                              ("value", "Varsayılan (sayı ya da metin)", "text", "")], ok="Ekle")
+                                              ("value", "Varsayılan (sayı ya da metin)", "text", ""), ("repeat", "Model yeniden çalışsın", "choice", REPEATS),
+                                              ("by", "Tekrar alanı (ör. il)", "text", "")],
+                         "Tekrar seçersen bu girdiye bağlı adımlar her değer için yeniden çalışır; sonuçlar birleştirilir.", ok="Ekle")
         if dlg.exec() != QDialog.Accepted:
             return
         v = dlg.values()
         try:
-            value = self._value(v["kind"], v["value"])
+            each = self._each(v["kind"], v["repeat"], v["by"])
+            value = self._value(v["kind"], v["value"], each)
         except PaftaError as exc:
             return self.host.error(str(exc))
         self.remember()
-        node = {"id": md.free_id(self.model, "girdi"), "label": "", "kind": v["kind"], "value": value, **self._place()}
+        node = {"id": md.free_id(self.model, "girdi"), "label": "", "kind": v["kind"], "value": value, **({"each": each} if each else {}), **self._place()}
         self.model["inputs"].append(node)
         rename(self.model, node, v["label"].strip() or "girdi")
         self.refresh()
 
     @staticmethod
-    def _value(kind, text):
+    def _each(kind, how, by):
+        if how is None:
+            return None
+        if how not in {k for _, k in repeats(kind)}:
+            raise PaftaError(f"Bu türde şu tekrarlar kullanılabilir: {'; '.join(t for t, k in repeats(kind) if k)}")
+        if how == "by" and not by.strip():
+            raise PaftaError("Tekrar alanının adını yaz.")
+        return {"by": by.strip() if how == "by" else ""} if how in ("by", "row") else {how: True}
+
+    @staticmethod
+    def _value(kind, text, each=None):
         if kind in tools.LAYERS:
             return None
-        if kind == "text":
+        if each and text.strip():
+            md.listed(text, kind == "number")
+        if kind == "text" or each:
             return text
         try:
             return tools.core.to_float(text) if text.strip() else 0.0
@@ -414,19 +488,41 @@ class ModelWindow(QMainWindow):
                 return self.host.error(str(exc))
         else:
             layer = node["kind"] in tools.LAYERS
-            dlg = FormDialog(self, "Girdi", [("label", "Ad", "text", node["label"])] + (
-                [] if layer else [("value", "Varsayılan", "text", node["value"])]), ok="Tamam")
+            old = node["value"]
+            fields = [("label", "Ad", "text", node["label"])] + ([] if layer else [("value", "Varsayılan", "text", f"{old:g}" if isinstance(old, float) else str(old or ""))])
+            fields.append(("repeat", "Model yeniden çalışsın", "choice", repeats(node["kind"])))
+            if any(k == "by" for _, k in repeats(node["kind"])):
+                fields.append(("by", "Tekrar alanı (ör. il)", "text", (node.get("each") or {}).get("by", "")))
+            dlg = FormDialog(self, "Girdi", fields, ok="Tamam")
+            dlg.widgets["repeat"].setCurrentIndex(max(0, dlg.widgets["repeat"].findData(repeat_of(node))))
             if dlg.exec() != QDialog.Accepted:
                 return
             v = dlg.values()
             try:
-                value = self._value(node["kind"], v.get("value", ""))
+                each = self._each(node["kind"], v["repeat"], v.get("by", ""))
+                value = self._value(node["kind"], v.get("value", ""), each)
             except PaftaError as exc:
                 return self.host.error(str(exc))
             self.remember()
             node["value"] = value
+            node.pop("each", None)
+            if each:
+                node["each"] = each
             rename(self.model, node, v["label"])
         self.refresh()
+
+    def edit_rule(self):
+        node = md.nodes(self.model).get(next(iter(self.selected()), None))
+        if node is None or "tool" not in node:
+            return self.host.error("Önce bir araç kutusu seç; koşul araçlara eklenir. Tekrar için girdiyi çift tıkla.")
+        if node["tool"] not in tools.ALL:
+            return self.host.error(f"“{node['tool']}” aracı yüklü değil.")
+        dlg = RuleForm(self, self.model, node)
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        self.remember()
+        dlg.store(node)
+        return self._check_loop()
 
     def connect_nodes(self, start, end):
         known = md.nodes(self.model)
@@ -462,7 +558,7 @@ class ModelWindow(QMainWindow):
             md.order(self.model)
         except PaftaError:
             self.undo()
-            return self.host.error("Bu bağlantı döngü oluşturur.")
+            return self.host.error("Bu bağlantı kendine dönen bir zincir oluşturur.")
         self.refresh()
 
     def delete(self):
@@ -475,6 +571,11 @@ class ModelWindow(QMainWindow):
         for s in self.model["steps"]:
             s["values"] = {k: [x for x in v if x["from"] not in gone] if isinstance(v, list) else v
                            for k, v in s["values"].items() if not (isinstance(v, dict) and v["from"] in gone)}
+            if (s.get("when") or {}).get("of") in gone:
+                s.pop("when")
+                s.pop("otherwise", None)
+            if (s.get("otherwise") or {}).get("from") in gone:
+                s.pop("otherwise")
         self.refresh()
 
     def tidy(self):

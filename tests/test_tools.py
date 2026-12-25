@@ -99,7 +99,7 @@ def test_model_problems(tmp_path):
     m["steps"][2]["values"]["text"] = "[Dik alan] + {yok}"
     assert "“yok” adlı girdi yok" in " ".join(t for _, t in model.problems(m))
     m["steps"][2]["values"]["text"] = "[Sınıf]"
-    assert "döngü" in model.problems(m)[0][1]
+    assert "kendine dönen" in model.problems(m)[0][1]
     m = chain()
     m["steps"] = m["steps"][1:]
     assert "silinmiş" in model.problems(m)[0][1]

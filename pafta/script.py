@@ -15,7 +15,11 @@ pafta.yardim("buffer")                  aracın parametreleri
 pafta.calistir("buffer", a=katman, metres=50)   aracı çalıştırır, sonucu döndürür
 pafta.ekle(sonuc, "Yeni ad")            katmanı haritaya ekler
 pafta.kaydet(sonuc, "C:/veri/sonuc.gpkg")       dosyaya yazar
-pafta.model("C:/veri/is.paftamodel", girdi=katman)   kayıtlı modeli çalıştırır"""
+pafta.model("C:/veri/is.paftamodel", girdi=katman)   kayıtlı modeli çalıştırır
+pafta.turlar(katman, "il")              katmanı alanın değerlerine böler: [(ad, katman)]
+pafta.dosyalar("C:/veri", "raster")     klasördeki dosyaları açar: (ad, katman)
+pafta.kosul(katman, "count", ">", 0)    ölçüyü karşılaştırır: count, sum, mean, min, max
+pafta.birlestir({"ad": katman}, "tur")  katmanları tek katmanda toplar"""
 
 
 class Api:
@@ -101,6 +105,29 @@ class Api:
         core.export(gdf, yol, name if Path(yol).suffix.lower() in (".gdb", ".gpkg") else None)
         return str(yol)
 
+    # --- modellerdeki tekrar ve koşulun karşılıkları
+    def turlar(self, katman, alan=None):
+        return model.split(katman, alan or "")
+
+    def dosyalar(self, klasor, tur="raster"):
+        for ad, yol in model.files(klasor, tur):
+            yield ad, tools.open_any(yol)
+
+    def liste(self, metin, sayi=True):
+        return model.listed(metin, sayi)
+
+    def kosul(self, neyin, olcu, islem, deger, alan=None):
+        return model.holds(model.measure(neyin, olcu, alan), islem, deger)
+
+    def birlestir(self, katmanlar, alan="tur"):
+        """{ad: katman} ya da {ad: [katmanlar]}; boşsa None."""
+        rows = [(", ".join(map(str, k)) if isinstance(k, tuple) else str(k), v) for k, v in katmanlar.items() if v is not None]
+        if not rows:
+            return None
+        if isinstance(rows[0][1], list):
+            return [model.merge([(k, v[n]) for k, v in rows], alan) for n in range(len(rows[0][1]))]
+        return model.merge(rows, alan)
+
     def model(self, yol, klasor=None, **girdiler):
         """Girdiler, modeldeki girdi adıyla verilir; boşluk yerine alt çizgi yazılır."""
         m = model.load(yol)
@@ -109,7 +136,7 @@ class Api:
         if unknown:
             raise PaftaError(f"Modelde olmayan girdi: {', '.join(sorted(unknown))}. Olanlar: {', '.join(names) or 'yok'}")
         values = {names[k]: self.katman(v) if isinstance(v, str) and next(
-            i for i in m["inputs"] if i["id"] == names[k])["kind"] in tools.LAYERS else v for k, v in girdiler.items()}
+            i for i in m["inputs"] if i["id"] == names[k])["kind"] in tools.LAYERS and not Path(v).is_dir() else v for k, v in girdiler.items()}
         return model.run(m, values, klasor or self.klasor, lambda n, total, text: self._say(f"{n}/{total} {text}"))
 
 

@@ -1,10 +1,14 @@
 """Raster ve arazi analizi.
 
 Komşuluk ve hücre işlemleri parça parça yürür; büyük rasterler belleğe sığmak zorunda değildir.
-Hidroloji, maliyet ve uzaklık bütün yüzeyi birlikte gerektirir, bu yüzden hücre sayısı sınırlıdır.
+Hidroloji, maliyet ve uzaklık bütün yüzeyi birlikte gerektirir: diziler belleğe sığmazsa geçici dosyada tutulur (Scratch).
 """
 import ast
+import os
 import re
+import shutil
+import tempfile
+import threading
 from pathlib import Path
 
 import geopandas as gpd
@@ -18,14 +22,17 @@ from rasterio.enums import Resampling
 from rasterio.transform import from_origin
 from rasterio.warp import calculate_default_transform, reproject
 from rasterio.windows import Window
-from scipy import ndimage, sparse
-from scipy.sparse import csgraph
+from scipy import ndimage
 
 from .core import Layer, PaftaError, open_raster
 
 NODATA = -9999.0
 BLOCK = 2048
-MAX_CELLS = 40_000_000
+MAX_CELLS = 40_000_000       # bütünü bellekte işlenen araçlar
+BIG_CELLS = 2_000_000_000    # parça parça ya da geçici dosyayla işlenenler
+
+
+_PARALLEL = threading.Lock()       # Numba'nın paralel döngüleri aynı anda iki iş parçacığından çağrılamaz
 
 
 # --- okuma ve yazma --------------------------------------------------------------
@@ -50,10 +57,86 @@ def _whole(layer, band=1):
         return _read(src, band), src.transform, CRS.from_user_input(src.crs) if src.crs else None
 
 
-def _limit(width, height):
-    if width * height > MAX_CELLS:
-        raise PaftaError(f"Bu araç en çok {MAX_CELLS // 10**6} milyon hücreyle çalışır; istenen {width * height / 1e6:.0f} milyon. "
+def _limit(width, height, most=None):
+    most = most or MAX_CELLS
+    if width * height > most:
+        raise PaftaError(f"Bu araç en çok {most // 10**6} milyon hücreyle çalışır; istenen {width * height / 1e6:.0f} milyon. "
                          "Rasteri kes ya da hücre boyutunu büyüt.")
+
+
+def _free_memory():
+    """Kullanılabilir bellek (bayt)."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            state = (ctypes.c_ulonglong * 8)()
+            ctypes.cast(state, ctypes.POINTER(ctypes.c_ulong))[0] = 64
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(state))
+            return int(state[2]) or 2**31
+        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (OSError, ValueError, AttributeError):
+        return 2**31
+
+
+class Scratch:
+    """Büyük çalışma dizileri. Boş belleğin yarısını aşanlar geçici klasörde dosya olarak tutulur."""
+
+    def __enter__(self):
+        self.left, self.folder, self.count = _free_memory() // 2, None, 0
+        return self
+
+    def array(self, size, dtype):
+        need = int(size) * np.dtype(dtype).itemsize
+        if need <= self.left:
+            self.left -= need
+            return np.zeros(size, dtype)
+        if self.folder is None:
+            self.folder = tempfile.TemporaryDirectory(prefix="pafta_raster_", ignore_cleanup_errors=True)
+        free = shutil.disk_usage(self.folder.name).free
+        if need > free - 2**30:
+            raise PaftaError(f"Bu hesap için geçici klasörde {need / 2**30:.1f} GB daha yer gerekir; {free / 2**30:.1f} GB boş. "
+                             "Diskte yer aç ya da rasteri kes.")
+        self.count += 1
+        return np.asarray(np.memmap(Path(self.folder.name) / f"{self.count}.bin", dtype, "w+", shape=size))
+
+    def __exit__(self, *_):
+        if self.folder:
+            self.folder.cleanup()
+
+
+def _load(layer, tmp, band=1):
+    """Bütün yüzey düz dizi olarak: (z, satır, sütun, dönüşüm, sistem)"""
+    with _open(layer) as src:
+        _limit(src.width, src.height, BIG_CELLS)
+        h, w = src.height, src.width
+        z = tmp.array(h * w, "float64" if src.dtypes[band - 1] in ("float64", "int32", "uint32", "int64", "uint64") else "float32")
+        grid = z.reshape(h, w)
+        for out, _, _ in _windows(w, h):
+            grid[out.toslices()] = src.read(band, window=out, masked=True).astype(z.dtype).filled(np.nan)
+        return z, h, w, src.transform, CRS.from_user_input(src.crs) if src.crs else None
+
+
+def _save(path, grid, transform, crs, dtype="float32", nodata=NODATA, fn=lambda a, at: a):
+    """Büyük diziyi parça parça yazar; `fn(parça, dilimler)` her parçaya uygulanır."""
+    h, w = grid.shape
+    with rasterio.open(path, "w", **_profile(w, h, transform, crs, dtype, nodata)) as dst:
+        for out, _, _ in _windows(w, h):
+            at = out.toslices()
+            dst.write(_pack(fn(grid[at], at), dtype, nodata), 1, window=out)
+    return _finish(path)
+
+
+def _burn(geo, shape, transform):
+    """Geometrilerin değdiği hücreler, parça parça: (pencere, uint8 dizi). Boş parçalar atlanır."""
+    geo = np.asarray(geo, object)
+    geo = geo[~(shapely.is_missing(geo) | shapely.is_empty(geo))]
+    tree = shapely.STRtree(geo)
+    for out, _, _ in _windows(shape[1], shape[0]):
+        t = rasterio.windows.transform(out, transform)
+        b = rasterio.windows.bounds(out, transform)
+        near = tree.query(shapely.box(*b))
+        if len(near):
+            yield out, features.rasterize(geo[np.sort(near)], (out.height, out.width), transform=t, all_touched=True, dtype="uint8")
 
 
 def _profile(width, height, transform, crs, dtype="float32", nodata=NODATA, count=1):
@@ -321,32 +404,55 @@ def curvature(layer, path):
 
 
 def contours(layer, interval, base=0.0, smooth=0.0):
-    """Eşyükselti eğrileri. `smooth` hücre cinsinden yumuşatma yarıçapıdır."""
+    """Eşyükselti eğrileri. `smooth` hücre cinsinden yumuşatma yarıçapıdır.
+
+    Raster parça parça işlenir; parça sınırında kesilen eğriler sonra uç uca eklenir."""
     import contourpy
     if interval <= 0:
         raise PaftaError("Eşyükselti aralığı sıfırdan büyük olmalı.")
-    z, t, crs = _whole(layer)
-    if not np.isfinite(z).any():
+    pad = int(np.ceil(4 * smooth)) + 1
+    whole, open_, lowest, highest = {}, {}, np.inf, -np.inf
+    with _open(layer) as src:
+        t, crs = src.transform, CRS.from_user_input(src.crs) if src.crs else None
+        for out, read, _ in _windows(src.width, src.height, pad):
+            z = _read(src, window=read)
+            if not np.isfinite(z).any():
+                continue
+            if smooth > 0:
+                z = _blur(z, smooth)
+            # komşu parçayla ortak bir satır ve sütun
+            r, c = out.row_off - read.row_off, out.col_off - read.col_off
+            z = z[r:r + out.height + 1, c:c + out.width + 1]
+            if min(z.shape) < 2 or not np.isfinite(z).any():
+                continue
+            lo, hi = np.nanmin(z), np.nanmax(z)
+            lowest, highest = min(lowest, lo), max(highest, hi)
+            if (highest - lowest) / interval > 2001:
+                raise PaftaError(f"Bu aralıkla {(highest - lowest) / interval:.0f} düzey oluşuyor. Aralığı büyüt.")
+            gen = contourpy.contour_generator(np.arange(z.shape[1]) + float(out.col_off), np.arange(z.shape[0]) + float(out.row_off),
+                                              np.ma.masked_invalid(z), name="serial", corner_mask=True)
+            for n in range(int(np.ceil((lo - base) / interval)), int(np.floor((hi - base) / interval)) + 1):
+                for line in gen.lines(float(base + n * interval)):
+                    line = np.round(line, 7)        # iki parçadaki ortak uç aynı olsun
+                    if len(line) > 1 and not (line == line[0]).all():
+                        closed = (line[0] == line[-1]).all()
+                        (whole if closed else open_).setdefault(n, []).append(shapely.LineString(line))
+        many = src.width > BLOCK or src.height > BLOCK
+    if lowest > highest:
         raise PaftaError("Rasterde değer yok.")
-    if smooth > 0:
-        z = _blur(z, smooth)
-    lo, hi = np.nanmin(z), np.nanmax(z)
-    levels = base + np.arange(np.ceil((lo - base) / interval), np.floor((hi - base) / interval) + 1) * interval
-    if len(levels) > 2000:
-        raise PaftaError(f"Bu aralıkla {len(levels)} düzey oluşuyor. Aralığı büyüt.")
-    x = t.c + (np.arange(z.shape[1]) + 0.5) * t.a
-    y = t.f + (np.arange(z.shape[0]) + 0.5) * t.e
-    gen = contourpy.contour_generator(x, y, np.ma.masked_invalid(z), name="serial", corner_mask=True)
-    geoms, values = [], []
-    for v in levels:
-        for line in gen.lines(float(v)):
-            if len(line) > 1 and not (line == line[0]).all():
-                geoms.append(shapely.LineString(line))
-                values.append(float(round(v, 9)))
+    geoms, steps = [], []
+    for n in sorted(whole.keys() | open_.keys()):
+        lines = open_.get(n, [])
+        if many and lines:
+            lines = list(shapely.get_parts(shapely.line_merge(shapely.multilinestrings(lines))))
+        lines = whole.get(n, []) + lines
+        geoms += lines
+        steps += [n] * len(lines)
     if not geoms:
         raise PaftaError("Bu aralıkta eğri oluşmadı. Daha küçük bir aralık dene.")
-    major = [bool(abs(round((v - base) / interval)) % 5 == 0) for v in values]
-    return gpd.GeoDataFrame({"yükseklik": values, "ana_eğri": major}, geometry=geoms, crs=crs)
+    geoms = shapely.transform(np.array(geoms, object), lambda p: np.column_stack((t.c + (p[:, 0] + 0.5) * t.a, t.f + (p[:, 1] + 0.5) * t.e)))
+    return gpd.GeoDataFrame({"yükseklik": [float(round(base + n * interval, 9)) for n in steps], "ana_eğri": [n % 5 == 0 for n in steps]},
+                            geometry=geoms, crs=crs)
 
 
 def _blur(z, sigma):
@@ -494,24 +600,33 @@ def sample(layer, points):
 
 # --- dönüştürme --------------------------------------------------------------------------------
 def polygonize(layer, merge=True):
-    a, t, crs = _whole(layer)
-    ok = np.isfinite(a)
-    values, codes = np.unique(a[ok], return_inverse=True)
-    if len(values) > 5000:
-        raise PaftaError(f"Rasterde {len(values)} farklı değer var. Önce “Yeniden sınıfla” ile azalt.")
-    grid = np.zeros(a.shape, "int32")
-    grid[ok] = codes + 1
-    parts = [(shapely.geometry.shape(g), int(v)) for g, v in features.shapes(grid, mask=ok, transform=t)]
+    with Scratch() as tmp, _open(layer) as src:
+        h, w, t = src.height, src.width, src.transform
+        crs = CRS.from_user_input(src.crs) if src.crs else None
+        _limit(w, h, BIG_CELLS)
+        values = np.empty(0)
+        for out, _, _ in _windows(w, h):
+            a = _read(src, window=out)
+            values = np.union1d(values, a[np.isfinite(a)])
+            if len(values) > 5000:
+                raise PaftaError(f"Rasterde {len(values)} ya da daha çok farklı değer var. Önce “Yeniden sınıfla” ile azalt.")
+        grid = tmp.array(h * w, "int32").reshape(h, w)
+        for out, _, _ in _windows(w, h):
+            a = _read(src, window=out)
+            ok = np.isfinite(a)
+            grid[out.toslices()] = np.where(ok, np.searchsorted(values, np.where(ok, a, values[0] if len(values) else 0)) + 1, 0)
+        parts = [(shapely.geometry.shape(g), int(v)) for g, v in features.shapes(grid, mask=grid > 0, transform=t)]
+        del grid
     out = gpd.GeoDataFrame({"değer": [float(values[v - 1]) for _, v in parts]}, geometry=[g for g, _ in parts], crs=crs)
     return out.dissolve("değer", as_index=False)[["değer", "geometry"]] if merge else out
 
 
-def _grid(bounds, cell):
+def _grid(bounds, cell, most=None):
     if cell <= 0:
         raise PaftaError("Hücre boyutu sıfırdan büyük olmalı.")
     x0, y0, x1, y1 = bounds
     w, h = max(1, int(np.ceil((x1 - x0) / cell - 1e-9))), max(1, int(np.ceil((y1 - y0) / cell - 1e-9)))
-    _limit(w, h)
+    _limit(w, h, most)
     return from_origin(x0, y1, cell, cell), w, h
 
 
@@ -526,9 +641,19 @@ def _values(layer, field):
 
 def rasterize(layer, path, field, cell):
     gdf, v = _values(layer, field)
-    t, w, h = _grid(gdf.total_bounds, cell)
-    arr = features.rasterize(zip(gdf.geometry, v), (h, w), fill=np.nan, transform=t, dtype="float64")
-    return _write(_target(path), arr, t, gdf.crs)
+    t, w, h = _grid(gdf.total_bounds, cell, BIG_CELLS)
+    path, geo = _target(path), gdf.geometry.to_numpy(object)
+    tree = shapely.STRtree(geo)
+    with rasterio.open(path, "w", **_profile(w, h, t, gdf.crs)) as dst:
+        for out, _, _ in _windows(w, h):
+            near = np.sort(tree.query(shapely.box(*rasterio.windows.bounds(out, t))))
+            if len(near):
+                part = features.rasterize(zip(geo[near], v[near]), (out.height, out.width), fill=np.nan,
+                                          transform=rasterio.windows.transform(out, t), dtype="float64")
+            else:
+                part = np.full((out.height, out.width), np.nan)
+            dst.write(_pack(part, "float32", NODATA), 1, window=out)
+    return _finish(path)
 
 
 def clip(layer, path, mask):
@@ -608,7 +733,7 @@ def interpolate(layer, path, field, cell, method="IDW", power=2.0, neighbours=12
     v = np.bincount(where.ravel(), v) / np.bincount(where.ravel())  # aynı yerdeki noktaların ortalaması
     if len(pts) < 3:
         raise PaftaError("Enterpolasyon için en az üç farklı nokta gerekir.")
-    t, w, h = _grid(gdf.total_bounds + np.array([-cell, -cell, cell, cell]) / 2, cell)
+    t, w, h = _grid(gdf.total_bounds + np.array([-cell, -cell, cell, cell]) / 2, cell, BIG_CELLS)
     path = _target(path)
     x = t.c + (np.arange(w) + 0.5) * cell
     mid = pts.mean(0)
@@ -656,97 +781,101 @@ def density(layer, path, cell, radius, field=None):
     if not len(pts):
         raise PaftaError("Katmanda nesne yok.")
     b = np.r_[pts.min(0) - radius, pts.max(0) + radius]
-    t, w, h = _grid(b, cell)
+    t, w, h = _grid(b, cell, BIG_CELLS)
     col = np.clip(((pts[:, 0] - t.c) / cell).astype(int), 0, w - 1)
     row = np.clip(((t.f - pts[:, 1]) / cell).astype(int), 0, h - 1)
-    grid = np.zeros((h, w))
-    np.add.at(grid, (row, col), weight)
     r = int(np.ceil(radius / cell))
+    if r > 5000:
+        raise PaftaError("Arama yarıçapı en çok 5000 hücre olabilir. Hücre boyutunu büyüt.")
     yy, xx = np.mgrid[-r:r + 1, -r:r + 1] * cell
     kernel = np.maximum(1 - (xx**2 + yy**2) / radius**2, 0)**2  # kuartik
-    out = fftconvolve(grid, kernel / kernel.sum(), mode="same") / (cell * cell / 1e6)
-    out = np.where(np.abs(out) < 1e-9 * max(out.max(), 1e-300), 0, out)
-    return _write(_target(path), out, t, gdf.crs)
+    kernel /= kernel.sum() * (cell * cell / 1e6)
+    path = _target(path)
+    with rasterio.open(path, "w", **_profile(w, h, t, gdf.crs)) as dst:
+        for out, read, cut in _windows(w, h, r):
+            y, x = row - read.row_off, col - read.col_off
+            near = (y >= 0) & (x >= 0) & (y < read.height) & (x < read.width)
+            part = np.zeros((out.height, out.width))
+            if near.any():
+                grid = np.zeros((read.height, read.width))
+                np.add.at(grid, (y[near], x[near]), weight[near])
+                part = fftconvolve(grid, kernel, mode="same")[cut]
+                part[np.abs(part) < 1e-9 * np.abs(grid).max() * kernel.max()] = 0
+            dst.write(_pack(part, "float32", NODATA), 1, window=out)
+    return _finish(path)
 
 
 # --- uzaklık ve maliyet --------------------------------------------------------------------------------
 def distance(layer, path, cell, margin=0.0):
     """En yakın nesneye düz uzaklık."""
+    from . import kernels
     geo = layer.subset().geometry.dropna()
     b = geo.total_bounds + np.array([-1, -1, 1, 1]) * max(margin, cell)
-    t, w, h = _grid(b, cell)
-    hit = features.rasterize(geo, (h, w), transform=t, all_touched=True, dtype="uint8")
-    return _write(_target(path), ndimage.distance_transform_edt(hit == 0) * cell, t, geo.crs)
-
-
-_EIGHT = [(0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1), (-1, 0), (-1, 1)]  # doğudan saat yönünde
-
-
-def _shift(shape, dy, dx):
-    """(kaynak dilimi, komşu dilimi)"""
-    h, w = shape
-    a = (slice(max(0, -dy), h - max(0, dy)), slice(max(0, -dx), w - max(0, dx)))
-    b = (slice(max(0, dy), h + min(0, dy)), slice(max(0, dx), w + min(0, dx)))
-    return a, b
-
-
-def _cost_graph(cost, dx, dy):
-    ids = np.arange(cost.size).reshape(cost.shape)
-    i, j, w = [], [], []
-    for sy, sx in _EIGHT[:4]:
-        a, b = _shift(cost.shape, sy, sx)
-        c = (cost[a] + cost[b]) / 2 * np.hypot(sy * dy, sx * dx)
-        ok = np.isfinite(c)
-        i.append(ids[a][ok])
-        j.append(ids[b][ok])
-        w.append(c[ok])
-    return sparse.csr_matrix((np.concatenate(w), (np.concatenate(i), np.concatenate(j))), shape=(cost.size,) * 2)
+    t, w, h = _grid(b, cell, BIG_CELLS)
+    path = _target(path)
+    with Scratch() as tmp:
+        hit = tmp.array(h * w, "uint8").reshape(h, w)
+        for out, part in _burn(geo, (h, w), t):
+            hit[out.toslices()] = part
+        gap = tmp.array(h * w, "int32").reshape(h, w)
+        kernels.columns(hit, gap)
+        del hit
+        out = tmp.array(h * w, "float32").reshape(h, w)
+        with _PARALLEL:
+            kernels.rows(gap, out)
+        del gap
+        return _save(path, out, t, geo.crs, fn=lambda a, _: a * cell)
 
 
 def _cells(layer, t, shape, crs):
     geo = layer.subset().geometry.dropna()
     if crs is not None and geo.crs is not None:
         geo = geo.to_crs(crs)
-    hit = features.rasterize(geo, shape, transform=t, all_touched=True, dtype="uint8") if len(geo) else np.zeros(shape, "uint8")
-    return np.flatnonzero(hit)
+    found = [np.empty(0, "int64")]
+    for out, part in _burn(geo, shape, t):
+        r, c = np.nonzero(part)
+        found.append((r + out.row_off).astype("int64") * shape[1] + c + out.col_off)
+    return np.sort(np.concatenate(found))
+
+
+def _centres(cells, w, t):
+    r, c = np.divmod(cells, w)
+    return np.column_stack((t.c + (c + 0.5) * t.a, t.f + (r + 0.5) * t.e))
 
 
 def cost_distance(cost, sources, path, targets=None):
     """Birikimli maliyet yüzeyi; `targets` verilirse en ucuz yolları da (GeoDataFrame) döndürür."""
-    a, t, crs = _whole(cost)
-    if a.size > MAX_CELLS // 4:
-        raise PaftaError(f"Maliyet uzaklığı en çok {MAX_CELLS // 4 // 10**6} milyon hücreyle çalışır. Rasteri kes ya da hücre boyutunu büyüt.")
-    if np.nanmin(a) < 0:
-        raise PaftaError("Maliyet rasterinde eksi değer olamaz.")
-    start = _cells(sources, t, a.shape, crs)
-    start = start[np.isfinite(a.ravel()[start])]
-    if not len(start):
-        raise PaftaError("Başlangıç nesneleri maliyet rasterinin dışında ya da boş hücrede.")
-    # sıfır maliyetli kenarlar seyrek matriste kaybolmasın
-    graph = _cost_graph(np.where(a == 0, 1e-12, a), t.a, -t.e)
-    dist, before, _ = csgraph.dijkstra(graph, directed=False, indices=start, min_only=True, return_predecessors=True)
-    out = _write(_target(path, cost), np.where(np.isfinite(dist), dist, np.nan).reshape(a.shape), t, crs)
-    if targets is None:
-        return out
-    gdf = targets.subset()
-    geo = gdf.geometry.to_crs(crs) if crs is not None and gdf.crs is not None else gdf.geometry
-    lines, costs, keep = [], [], []
-    for n, g in enumerate(geo):
-        if g is None or g.is_empty:
-            continue
-        p = g.representative_point()
-        c, r = int((p.x - t.c) // t.a), int((p.y - t.f) // t.e)
-        if not (0 <= r < a.shape[0] and 0 <= c < a.shape[1]) or not np.isfinite(dist[r * a.shape[1] + c]):
-            continue
-        k, chain = r * a.shape[1] + c, []
-        while k >= 0:
-            chain.append(k)
-            k = before[k]
-        rr, cc = np.divmod(np.array(chain), a.shape[1])
-        xy = np.column_stack((t.c + (cc + 0.5) * t.a, t.f + (rr + 0.5) * t.e))
-        lines.append(shapely.LineString(xy if len(xy) > 1 else np.repeat(xy, 2, 0)))
-        costs.append(float(dist[chain[0]]))
-        keep.append(n)
+    from . import kernels
+    path = _target(path, cost)
+    with Scratch() as tmp:
+        a, h, w, t, crs = _load(cost, tmp)
+        if np.nanmin(a) < 0:
+            raise PaftaError("Maliyet rasterinde eksi değer olamaz.")
+        start = _cells(sources, t, (h, w), crs)
+        start = start[np.isfinite(a[start])]
+        if not len(start):
+            raise PaftaError("Başlangıç nesneleri maliyet rasterinin dışında ya da boş hücrede.")
+        dist, code = tmp.array(h * w, "float64"), tmp.array(h * w, "uint8")
+        dist[:] = np.inf
+        kernels.spread(a, h, w, t.a, -t.e, start, dist, code)
+        del a
+        out = _save(path, dist.reshape(h, w), t, crs)
+        if targets is None:
+            return out
+        gdf = targets.subset()
+        geo = gdf.geometry.to_crs(crs) if crs is not None and gdf.crs is not None else gdf.geometry
+        lines, costs, keep = [], [], []
+        for n, g in enumerate(geo):
+            if g is None or g.is_empty:
+                continue
+            p = g.representative_point()
+            c, r = int((p.x - t.c) // t.a), int((p.y - t.f) // t.e)
+            if not (0 <= r < h and 0 <= c < w) or not np.isfinite(dist[r * w + c]):
+                continue
+            xy = _centres(kernels.trace(code, w, r * w + c), w, t)
+            lines.append(shapely.LineString(xy if len(xy) > 1 else np.repeat(xy, 2, 0)))
+            costs.append(float(dist[r * w + c]))
+            keep.append(n)
     if not lines:
         raise PaftaError("Hedeflerin hiçbirine ulaşılamıyor.")
     data = gdf.iloc[keep].drop(columns=gdf.geometry.name).reset_index(drop=True)
@@ -755,175 +884,119 @@ def cost_distance(cost, sources, path, targets=None):
 
 
 # --- hidroloji --------------------------------------------------------------------------------------------
-def _fill(z):
-    """Kapalı çukurları taşma düzeyine kadar doldurur; kenar ve boş hücreler çıkıştır."""
-    from skimage.morphology import reconstruction
-    ok = np.isfinite(z)
-    top = np.nanmax(z)
-    mask = np.where(ok, z, np.nanmin(z) - 1)
-    edge = ~ndimage.binary_erosion(ok, np.ones((3, 3)), border_value=0)
-    seed = np.where(edge | ~ok, mask, top)
-    return np.where(ok, reconstruction(seed, mask, method="erosion", footprint=np.ones((3, 3))), np.nan)
+class Flow:
+    """Çukurları doldurulmuş yüzey, akış yönü ve istenirse birikim."""
 
+    def __init__(self, layer, tmp, count=True):
+        from . import kernels
+        with _open(layer) as src:
+            if src.height < 3 or src.width < 3:
+                raise PaftaError("Yükseklik rasteri çok küçük ya da boş.")
+            dx, dy = _cell_metres(src, Window(0, src.height // 2, 1, 1))
+        self.dx, self.dy = float(dx[0]), float(dy[0])
+        self.z, self.h, self.w, self.t, self.crs = _load(layer, tmp)
+        n = self.h * self.w
+        work = tmp.array(n, "uint8")
+        kernels.fill(self.z, self.h, self.w, work)
+        self.code = tmp.array(n, "uint8")
+        kernels.directions(self.z, self.h, self.w, self.dx, self.dy, self.code)
+        if count:
+            self.acc = tmp.array(n, "uint32")
+            kernels.accumulate(self.z, self.code, self.h, self.w, self.acc, work)
+            if not self.acc.any():
+                raise PaftaError("Yükseklik rasteri çok küçük ya da boş.")
 
-def _receivers(z, dx, dy):
-    """Her hücrenin suyu verdiği hücre (en dik iniş). Düzlüklerde en yakın çıkışa yönelir; çıkışta -1.
-
-    (alıcı, yön kodu) döndürür; kodlar 1 doğu, 2 güneydoğu, 4 güney … 128 kuzeydoğu."""
-    filled = _fill(z)
-    ok, ids = np.isfinite(filled), np.arange(z.size).reshape(z.shape)
-    best, to = np.zeros(z.shape), np.full(z.shape, -1)
-    code = np.zeros(z.shape, "int32")
-    for n, (sy, sx) in enumerate(_EIGHT):
-        a, b = _shift(z.shape, sy, sx)
-        drop = np.full(z.shape, -np.inf)
-        drop[a] = np.where(ok[a] & ok[b], (filled[a] - filled[b]) / np.hypot(sy * dy, sx * dx), -np.inf)
-        better = drop > best + 1e-15
-        best[better], code[better] = drop[better], 1 << n
-        other = np.full(z.shape, -1)
-        other[a] = ids[b]
-        to[better] = other[better]
-    flat = ok & (to < 0)
-    if flat.any():
-        edge = ok & ~ndimage.binary_erosion(ok, np.ones((3, 3)), border_value=0)
-        i, j, w = [], [], []
-        for sy, sx in _EIGHT[:4]:
-            a, b = _shift(z.shape, sy, sx)
-            link = ok[a] & ok[b] & (filled[a] == filled[b]) & (flat[a] | flat[b])
-            i.append(ids[a][link])
-            j.append(ids[b][link])
-            w.append(np.full(int(link.sum()), np.hypot(sy, sx)))
-        graph = sparse.csr_matrix((np.concatenate(w), (np.concatenate(i), np.concatenate(j))), shape=(z.size,) * 2)
-        exits = np.flatnonzero((ok & ~flat) | (flat & edge))
-        _, before, _ = csgraph.dijkstra(graph, directed=False, indices=exits, min_only=True, return_predecessors=True)
-        cells = np.flatnonzero(flat & ~edge)
-        to.ravel()[cells] = np.where(before[cells] >= 0, before[cells], -1)
-        step = to.ravel()[cells] - cells
-        for n, (sy, sx) in enumerate(_EIGHT):
-            code.ravel()[cells[step == sy * z.shape[1] + sx]] = 1 << n
-    return to.ravel(), code, filled
-
-
-def _order(to, valid):
-    """Kaynaktan çıkışa sıralı düzeyler; her düzey bir öncekilerden sonra işlenebilir."""
-    waiting = np.bincount(to[valid & (to >= 0)], minlength=len(to))
-    front = np.flatnonzero(valid & (waiting == 0))
-    while len(front):
-        yield front
-        nxt = to[front]
-        nxt = nxt[nxt >= 0]
-        np.subtract.at(waiting, nxt, 1)
-        nxt = np.unique(nxt)
-        front = nxt[waiting[nxt] == 0]
-
-
-def _accumulate(to, valid, weight=None):
-    total = np.where(valid, 1.0 if weight is None else weight, 0.0)
-    for front in _order(to, valid):
-        send = front[to[front] >= 0]
-        np.add.at(total, to[send], total[send])
-    return total
-
-
-def _terrain(layer):
-    z, t, crs = _whole(layer)
-    if z.shape[0] < 3 or z.shape[1] < 3 or not np.isfinite(z).any():
-        raise PaftaError("Yükseklik rasteri çok küçük ya da boş.")
-    with _open(layer) as src:
-        dx, dy = _cell_metres(src, Window(0, src.height // 2, 1, 1))
-    return z, t, crs, float(dx[0]), float(dy[0])
+    def save(self, path, a, dtype, nodata, fn):
+        """`fn(parça)` sonucu; yüksekliği boş olan yerler boş kalır."""
+        z = self.z.reshape(self.h, self.w)
+        return _save(path, a.reshape(self.h, self.w), self.t, self.crs, dtype, nodata, lambda p, at: np.where(np.isnan(z[at]), np.nan, fn(p)))
 
 
 def fill_sinks(layer, path):
-    z, t, crs = _whole(layer)
-    return _write(_target(path, layer), _fill(z), t, crs)
+    from . import kernels
+    path = _target(path, layer)
+    with Scratch() as tmp:
+        z, h, w, t, crs = _load(layer, tmp)
+        kernels.fill(z, h, w, tmp.array(h * w, "uint8"))
+        return _save(path, z.reshape(h, w), t, crs)
 
 
 def flow_direction(layer, path):
-    z, t, crs, dx, dy = _terrain(layer)
-    _, code, _ = _receivers(z, dx, dy)
-    return _write(_target(path, layer), np.where(np.isfinite(z), code, np.nan), t, crs, "int32", -1)
+    """Kodlar: 1 doğu, 2 güneydoğu, 4 güney … 128 kuzeydoğu; 0 çıkış."""
+    path = _target(path, layer)
+    with Scratch() as tmp:
+        f = Flow(layer, tmp, False)
+        return f.save(path, f.code, "int32", -1, lambda c: np.where(c > 0, 1 << (np.maximum(c, 1).astype(int) - 1), 0))
 
 
 def flow_accumulation(layer, path):
     """Her hücreye akan hücre sayısı (kendisi dahil)."""
-    z, t, crs, dx, dy = _terrain(layer)
-    to, _, _ = _receivers(z, dx, dy)
-    ok = np.isfinite(z)
-    return _write(_target(path, layer), np.where(ok, _accumulate(to, ok.ravel()).reshape(z.shape), np.nan), t, crs)
+    path = _target(path, layer)
+    with Scratch() as tmp:
+        f = Flow(layer, tmp)
+        # 32 bit ondalık sayı 16,7 milyondan sonra birer birer sayamaz
+        return f.save(path, f.acc, "float64" if f.acc.max() > 2**24 else "float32", NODATA, lambda a: a)
 
 
 def streams(layer, cells=1000):
     """Birikim eşiğini aşan akarsu ağı; Strahler derecesi ve hücre sayısıyla."""
-    z, t, crs, dx, dy = _terrain(layer)
-    to, _, _ = _receivers(z, dx, dy)
-    ok = np.isfinite(z).ravel()
-    acc = _accumulate(to, ok)
-    on = ok & (acc >= max(2, cells))
-    if not on.any():
-        raise PaftaError(f"Bu eşikte akarsu oluşmadı. En yüksek birikim {int(acc.max())} hücre.")
-    down = np.where(on, to, -1)
-    down[(down >= 0) & ~on[down]] = -1
-    order, first, count = np.zeros(len(to), int), np.zeros(len(to), int), np.zeros(len(to), int)
-    for front in _order(down, on):
-        order[front] = np.where(first[front] == 0, 1, first[front] + (count[front] > 1))
-        for c in front[down[front] >= 0]:
-            d, o = down[c], order[c]
-            if o > first[d]:
-                first[d], count[d] = o, 1
-            elif o == first[d]:
-                count[d] += 1
-    feeds = np.bincount(down[on & (down >= 0)], minlength=len(to))
-    lines, ranks, sizes = [], [], []
-    for c in np.flatnonzero(on & (feeds != 1)):  # kaynaklar ve birleşimler
-        chain = [c]
-        while down[chain[-1]] >= 0:
-            chain.append(down[chain[-1]])
-            if feeds[chain[-1]] != 1:
-                break
-        if len(chain) > 1:
-            r, k = np.divmod(np.array(chain), z.shape[1])
-            lines.append(shapely.LineString(np.column_stack((t.c + (k + .5) * t.a, t.f + (r + .5) * t.e))))
-            ranks.append(int(order[c]))
-            sizes.append(int(acc[chain[-2]]))
-    if not lines:
+    from . import kernels
+    with Scratch() as tmp:
+        f = Flow(layer, tmp)
+        most, on = int(f.acc.max()), np.flatnonzero(f.acc >= max(2, cells))
+        if not len(on):
+            raise PaftaError(f"Bu eşikte akarsu oluşmadı. En yüksek birikim {most} hücre.")
+        code, acc, w, t, crs = f.code[on].astype(int), f.acc[on].astype("int64"), f.w, f.t, f.crs
+        del f
+    # birikim aşağıya doğru azalmaz: aşağıdaki hücre de akarsudur
+    down = np.where(code > 0, np.searchsorted(on, on + kernels.DY[code] * w + kernels.DX[code]), -1)
+    order, feeds = kernels.strahler(down)
+    chain, first = kernels.reaches(down, feeds)
+    if not len(first):
         raise PaftaError("Bu eşikte çizgi oluşmadı. Eşiği düşür.")
-    return gpd.GeoDataFrame({"derece": ranks, "birikim": sizes}, geometry=lines, crs=crs)
+    last = np.r_[first[1:], len(chain)]
+    lines = shapely.linestrings(_centres(on[chain], w, t), indices=np.repeat(np.arange(len(first)), last - first))
+    return gpd.GeoDataFrame({"derece": order[chain[first]], "birikim": acc[chain[last - 2]]}, geometry=lines, crs=crs)
 
 
 def watershed(layer, points, snap=3):
     """Çıkış noktalarının su toplama havzaları. Nokta, `snap` hücre içindeki en yüksek birikime çekilir."""
-    z, t, crs, dx, dy = _terrain(layer)
-    to, _, _ = _receivers(z, dx, dy)
-    ok = np.isfinite(z)
-    acc = _accumulate(to, ok.ravel()).reshape(z.shape)
+    from . import kernels
     gdf = points.subset().copy()
-    geo = gdf.geometry.to_crs(crs) if crs is not None and gdf.crs is not None else gdf.geometry
-    label, rows = np.zeros(z.size, "int32"), []
-    for n, g in enumerate(geo):
-        if g is None or g.is_empty:
-            continue
-        p = g.representative_point()
-        c, r = int((p.x - t.c) // t.a), int((p.y - t.f) // t.e)
-        if not (0 <= r < z.shape[0] and 0 <= c < z.shape[1]):
-            continue
-        r0, c0 = max(0, r - int(snap)), max(0, c - int(snap))
-        part = np.where(ok, acc, -1)[r0:r + int(snap) + 1, c0:c + int(snap) + 1]
-        i, j = np.unravel_index(np.argmax(part), part.shape)
-        if part[i, j] > 0:
-            label[(r0 + i) * z.shape[1] + c0 + j] = n + 1
-            rows.append(n)
-    if not rows:
-        raise PaftaError("Çıkış noktaları yükseklik rasterinin dışında.")
-    # çıkıştan kaynağa: her hücre, alıcısının havzasına girer
-    for front in reversed(list(_order(to, ok.ravel()))):
-        mine = front[(label[front] == 0) & (to[front] >= 0)]
-        label[mine] = label[to[mine]]
-    label = label.reshape(z.shape)
-    out = [(int(v) - 1, shapely.geometry.shape(g)) for g, v in features.shapes(label, mask=label > 0, transform=t, connectivity=8)]
+    with Scratch() as tmp:
+        f = Flow(layer, tmp)
+        h, w, t, crs = f.h, f.w, f.t, f.crs
+        geo = gdf.geometry.to_crs(crs) if crs is not None and gdf.crs is not None else gdf.geometry
+        acc, starts = f.acc.reshape(h, w), {}
+        for n, g in enumerate(geo):
+            if g is None or g.is_empty:
+                continue
+            p = g.representative_point()
+            c, r = int((p.x - t.c) // t.a), int((p.y - t.f) // t.e)
+            if not (0 <= r < h and 0 <= c < w):
+                continue
+            r0, c0 = max(0, r - int(snap)), max(0, c - int(snap))
+            part = acc[r0:r + int(snap) + 1, c0:c + int(snap) + 1]
+            i, j = np.unravel_index(np.argmax(part), part.shape)
+            if part[i, j] > 0:
+                starts[(r0 + i) * w + c0 + j] = n + 1
+        if not starts:
+            raise PaftaError("Çıkış noktaları yükseklik rasterinin dışında.")
+        del acc, f.acc
+        label = tmp.array(h * w, "int32")
+        for i, n in starts.items():
+            label[i] = n
+        kernels.basins(f.code, h, w, label)
+        area = f.dx * f.dy / 1e6
+        label = label.reshape(h, w)
+        size = np.zeros(len(gdf) + 1, "int64")
+        for out, _, _ in _windows(w, h):
+            size += np.bincount(label[out.toslices()].ravel(), minlength=len(size))
+        out = [(int(v) - 1, shapely.geometry.shape(g)) for g, v in features.shapes(label, mask=label > 0, transform=t, connectivity=8)]
+        del label, f
     merged = gpd.GeoDataFrame({"n": [n for n, _ in out]}, geometry=[g for _, g in out], crs=crs).dissolve("n")
     data = gdf.iloc[merged.index].drop(columns=gdf.geometry.name).reset_index(drop=True)
-    data["alan_km2"] = [float((label == n + 1).sum()) * dx * dy / 1e6 for n in merged.index]
+    data["alan_km2"] = size[merged.index.to_numpy() + 1] * area
     return gpd.GeoDataFrame(data, geometry=merged.geometry.make_valid().to_numpy(), crs=crs)
 
 

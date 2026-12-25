@@ -4,7 +4,7 @@ import shapely
 
 from pafta import geostat, raster
 from pafta.core import PaftaError
-from test_raster import X, Y, values, vec
+from test_raster import X, Y, dem, grid, values, vec
 
 
 def field(n=400, seed=1, size=1000, reach=400, nugget=0.0):
@@ -103,4 +103,95 @@ def test_clear_errors(tmp_path):
     with pytest.raises(PaftaError, match="aynı"):
         geostat.krige(points(xy, v * 0), tmp_path / "a.tif", "d", 10)
     with pytest.raises(PaftaError, match="milyon"):
-        geostat.krige(points(xy, v), tmp_path / "a.tif", "d", 0.05)
+        geostat.krige(points(xy, v), tmp_path / "a.tif", "d", 0.01)
+
+
+def test_helper_raster_matches_reference_and_helps(tmp_path):
+    """Yükseklikle ilişkili ölçüm: tahmin PyKrige'nin dış eğilimli sonucuyla aynı, hata yardımsızdan küçük."""
+    r = np.random.default_rng(3)
+    xy = r.uniform(0, 1000, (50, 2))
+    e = np.sin(xy[:, 0] / 200) * 300 + 500 + r.normal(0, 30, 50)
+    v = 20 - .0065 * e + r.normal(0, .3, 50)
+    at = r.uniform(0, 1000, (5, 2))
+    z, se = geostat.estimate(at, xy, v, geostat.Variogram("Küresel", .02, .1, 400), "drift", 50, e, np.sin(at[:, 0] / 200) * 300 + 500)
+    assert np.allclose(z, [15.54600416, 15.91515256, 16.62130318, 14.82461802, 17.75056555], atol=1e-6)
+    assert np.allclose(se, [0.2793706, 0.22724, 0.23515534, 0.26665713, 0.20236143], atol=1e-6)
+    x, y = grid(100, 100)
+    high = 800 + 600 * np.sin((x - X) / 90) * np.cos((y - Y) / 70)
+    xy, noise = field(120, 4)
+    seen = high[(100 - (xy[:, 1] - Y) / 10).astype(int).clip(0, 99), ((xy[:, 0] - X) / 10).astype(int).clip(0, 99)]
+    layer = points(xy, 25 - .0065 * seen + (noise - 50) * .1)
+    helper = dem(tmp_path, high)
+    _, note, _ = geostat.krige(layer, tmp_path / "k.tif", "d", 20, kind="drift", helper=helper)
+    assert note["KOKH"] < .5 * note["yardımsız_KOKH"] and note["ilişki"] < -.9
+    hole = np.where((x > X + 400) & (x < X + 600), np.nan, high)
+    geostat.krige(layer, tmp_path / "h.tif", "d", 20, kind="drift", helper=dem(tmp_path, hole, "h2"))
+    got = values(type("L", (), {"raster": str(tmp_path / "h.tif")}))
+    assert np.isnan(got[:, 23:27]).all() and np.isfinite(got[:, 2:17]).all()         # yardımcı veri yoksa tahmin de yok
+
+
+def related(n, share, seed):
+    """İlişkisi bilinen iki değişken."""
+    r = np.random.default_rng(seed)
+    xy = r.uniform(0, 1000, (n, 2))
+    h = np.hypot(*(xy[:, None] - xy[None]).transpose(2, 0, 1))
+    f = np.linalg.cholesky(1 - geostat.SHAPES["Küresel"](h / 350) + 1e-8 * np.eye(n)) @ r.normal(size=(n, 2))
+    return xy + [X, Y], 10 + 3 * f[:, 0], 100 + 20 * (share * f[:, 0] + np.sqrt(1 - share**2) * f[:, 1])
+
+
+def test_cokriging_finds_the_relation_and_uses_it(tmp_path):
+    ratios, shares = [], []
+    for seed in range(4):
+        xy, a, b = related(500, .9, seed)
+        _, note, _ = geostat.krige(points(xy[:60], a[:60]), tmp_path / f"{seed}.tif", "d", 100, kind="co", points=points(xy[60:], b[60:]), field2="d")
+        ratios.append(note["KOKH"] / note["yardımsız_KOKH"])
+        shares.append(note["ilişki"])
+    assert np.mean(ratios) < .85 and .6 < np.mean(shares) <= 1
+    xy, a, _ = related(300, .9, 9)
+    other = related(500, .9, 10)
+    _, note, _ = geostat.krige(points(xy, a), tmp_path / "n.tif", "d", 100, kind="co", points=points(other[0], other[2]), field2="d")
+    assert note["KOKH"] < 1.02 * note["yardımsız_KOKH"]     # ilgisiz veri zarar vermez
+
+
+def test_bayes_leave_one_out_and_uneven_ground():
+    xy, v = field(40)
+    b = geostat.Bayes(xy, v, geostat.fit(xy, v))
+    z, se = b.estimate(xy, np.arange(40))
+    _, _, w, models, _ = b.sets[0]
+    keep = np.arange(40) != 7
+    brute = [geostat.estimate(xy[[7]], xy[keep], v[keep], geostat.Variogram(b.model.shape, *m), "ordinary", 39)[0][0] for m in models]
+    assert z[7] == pytest.approx(w @ np.array(brute), abs=1e-4) and len(w) > 3
+    # yarısı düz, yarısı engebeli alanda tek variogram engebeli yarıda hatayı küçük gösterir
+    r, cover = np.random.default_rng(1), []
+    for _ in range(3):
+        xy = r.uniform(0, 1000, (700, 2))
+        h = np.hypot(*(xy[:, None] - xy[None]).transpose(2, 0, 1))
+        f = [np.linalg.cholesky(1 - geostat.SHAPES["Küresel"](h / a) + 1e-8 * np.eye(700)) @ r.normal(size=700) for a in (800, 250)]
+        t = 1 / (1 + np.exp(-(xy[:, 0] - 500) / 40))
+        v = (1 - t) * .5 * f[0] + t * 4 * f[1]
+        a, c = slice(0, 400), np.arange(700) >= 400
+        c &= xy[:, 0] > 550
+        m = geostat.fit(xy[a], v[a])
+        cover.append([np.mean(np.abs(z - v[c]) < 1.645 * s) for z, s in (geostat.estimate(xy[c], xy[a], v[a], m), geostat.Bayes(xy[a], v[a], m).estimate(xy[c]))])
+    plain, bayes = np.mean(cover, 0)
+    assert bayes > .86 and bayes > plain + .05
+
+
+def test_bayes_raster_has_no_steps(tmp_path):
+    xy, v = field(300, 6)
+    for what in ("value", "chance"):
+        geostat.krige(points(xy, v), tmp_path / f"{what}.tif", "d", 10, kind="bayes", what=what, limit=50.0)
+    z = values(type("L", (), {"raster": str(tmp_path / "value.tif")}))
+    p = values(type("L", (), {"raster": str(tmp_path / "chance.tif")}))
+    assert np.isfinite(z).all() and 0 <= p.min() and p.max() <= 1 and np.abs(np.diff(z, axis=0)).max() < 3
+    assert p[z > 52].min() > .5 > p[z < 48].max()
+
+
+def test_new_kinds_have_clear_errors(tmp_path):
+    xy, v = field(30)
+    for kind, match in (("drift", "Yardımcı raster"), ("co", "Yardımcı ölçümler")):
+        with pytest.raises(PaftaError, match=match):
+            geostat.krige(points(xy, v), tmp_path / "a.tif", "d", 50, kind=kind)
+    far = dem(tmp_path, np.random.default_rng(0).normal(size=(9, 9)), x=X + 90000)
+    with pytest.raises(PaftaError, match="kapsamalı"):
+        geostat.krige(points(xy, v), tmp_path / "a.tif", "d", 50, kind="drift", helper=far)

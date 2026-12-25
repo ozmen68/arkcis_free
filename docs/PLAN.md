@@ -31,6 +31,7 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 16. İleri görüntü işleme | Atmosferik düzeltme, radar (SAR), hiperspektral analiz, Gram-Schmidt ve diğer keskinleştirme yöntemleri, gelişmiş değişim algılama | Hazır (0.16) |
 | 17. Derin öğrenme ve radar tamamlama | Radarda arazi düzeltmesi, ekran kartıyla hızlandırma, hazır bina modeli, dik açılı bina sınırı, ağaç modelini kendi örneklerine uyarlama | Hazır (0.17) |
 | 18. 3B düzenleme ve model | Sahnede çizim ve düzenleme, gölge, güneş saati, animasyon ve video, drone'dan kaplamalı 3B model; araç bulma modeli | Hazır (0.18) |
+| 19. Analiz | Milyarlarca hücreye kadar büyük rasterler, yardımcı veriyle ve Bayes kriging, modellerde tekrar (döngü) ve koşul | Hazır (0.19) |
 
 Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pro/latest/get-started/overview-of-extensions-in-arcgis-pro.html) alındı. Aşama sırası bizim kararımız: sonraki aşamalar öncekilerin üzerine kurulur.
 
@@ -38,11 +39,11 @@ Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pr
 
 - Var olan alt türler okunur, uygulanır ve korunur; yeni alt tür oluşturulamaz. ArcGIS'in iç sistem tablosunu değiştirmek gerekir ve sonucu ArcGIS'te doğrulayamıyoruz.
 - ArcGIS topolojisine ya da ağına bağlı, eğri ya da M değerli katmanlarda geometri değişikliği kaynağa yazılmaz.
-- Eş yükselti, hidroloji, rasterden alana, yüzey ve uzaklık araçları en çok 40 milyon hücreyle, maliyet uzaklığı 10 milyon hücreyle çalışır; daha büyük rasteri önce kesmek gerekir. Diğer raster araçlarının sınırı yoktur.
+- Hidroloji, maliyet uzaklığı, uzaklık, eş yükselti ve dönüştürme araçları en çok 2 milyar hücreyle çalışır. Belleğe sığmayan ara veriler geçici klasörde tutulur; bu hem disk yeri ister hem de işi yavaşlatır. 400 milyon hücreyle denendi, daha büyüğü denenmedi. Görüş alanı, kazı-dolgu ve denizcilik araçlarının sınırı 40 milyon hücredir.
 - 3B (multipatch) katmanlar açılır ve 3B sahnede görünür; ama yüzeyleri değiştirilip kaynağa geri yazılamaz, dokuları (kaplama resimleri) okunmaz.
 - 3B sahne 0.9'da Windows'ta yazılımsal sürücüyle denendi, gerçek ekran kartıyla denenmedi. Sonraki derlemelerde sahne testleri Linux'ta çalışır.
 - 3B sahne haritanın o anki görünümünü gösterir ve OpenGL 3.2 destekli ekran kartı ister. Zemin altı görünümü yoktur. Sahnede bina, çizgi ve nokta çizilir; tek tek köşe taşıma haritada yapılır, 3B yüzler (multipatch, kaplamalı model) sahnede düzenlenemez. Gölgeler ekrandaki görüntü üzerinden hesaplanır, resme ve videoya da çıkar. Nokta bulutundan en çok 2 milyon nokta gösterilir; araçlar dosyanın tamamını kullanır.
-- Kriging sıradan ve eğilimli türdedir; eş değişkenli (co-kriging) ve deneysel Bayes kriging yoktur. Sonuç en çok 10 milyon hücredir.
+- Kriging sonucu en çok 100 milyon hücredir. Yardımcı veriyle kriging tek bir yardımcı değişken alır. Deneysel Bayes kriging diğerlerinden yaklaşık 15 kat yavaştır ve veriyi normal dağılıma dönüştürmez. Gösterge (indicator) ve alansal kriging yoktur.
 - Yerel regresyon (GWR) en çok 10.000, bitişik gruplama 30.000, Ripley K 20.000 nesneyle çalışır.
 - Zaman çubuğu tek bir tarih alanını izler; başlangıç ve bitişi ayrı alanlarda tutulan kayıtları süre boyunca göstermez.
 - Güneşlenme en çok 4 milyon hücreyle, TIN en çok 2 milyon noktayla çalışır.
@@ -59,7 +60,7 @@ Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pr
 - Hiperspektral araçlar için hazır mineral ya da bitki tayf kitaplığı yoktur; örnekler görüntüden alınır.
 - Rotada kavşaklardaki dönüş yasakları, canlı trafik, saat aralığı ve toplu taşıma hesaba katılmaz. Araç planı tek depoyla ve en fazla 400 siparişle çalışır.
 - Türkiye için hazır adres veritabanı yoktur; adres eşleme senin yer verinle, OpenStreetMap adresleriyle ya da çevrimiçi sunucuyla yapılır.
-- Modellerde döngü ve koşullu dal yoktur; bunlar Python betiğiyle yapılır.
+- Modelde tekrar girdilerle, koşul adımlarla tanımlanır; “koşul sağlanana kadar yinele” türünde döngü ve model içinde model yoktur, bunlar Python betiğiyle yapılır.
 - Python penceresi, o sırada süren tek bir uzun hesabı yarıda kesemez; hesap bitince durur.
 - Ağda yayında parola ve WFS yoktur; yerine OGC API - Features sunulur. Yayın, başlatıldığı andaki veriyi gösterir ve Pafta kapanınca durur.
 - Web haritası en fazla 200.000 nesne ve 80 MB olabilir. OpenStreetMap altlığı, diskten açılan sayfada sunucu tarafından reddedilebilir.

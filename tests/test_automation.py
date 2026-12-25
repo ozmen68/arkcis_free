@@ -164,7 +164,7 @@ def test_build_and_run_a_model(win, parcels, tmp_path, monkeypatch):
         boxes = w.view.boxes
     assert model.problems(w.model) == [], w.model
     w.connect_nodes(ids[1], ids[0])
-    assert "döngü" in win.errors.pop() and model.problems(w.model) == []
+    assert "kendine dönen" in win.errors.pop() and model.problems(w.model) == []
     w.connect_nodes("girdi2", ids[0])
     assert "{ad}" in win.errors.pop()
     # yeniden adlandırma göndermeyi bozmaz
@@ -188,6 +188,53 @@ def test_build_and_run_a_model(win, parcels, tmp_path, monkeypatch):
     assert len(w.model["steps"]) == 1 and model.problems(w.model)
     w.undo()
     assert model.problems(w.model) == []
+
+
+def test_loop_and_condition_in_the_window(win, parcels, monkeypatch, tmp_path):
+    parcels.gdf["mahalle"] = ["Yalı", "Çarşı", "Yalı", "Bağ"]
+    win.add_layers([parcels])
+    w = win.new_model()
+    forms = []
+    monkeypatch.setattr(widgets.FormDialog, "exec", lambda d: (forms.pop(0)(d), QDialog.Accepted)[1])
+
+    def put(**values):
+        def fill(d):
+            for k, v in values.items():
+                box_ = d.widgets[k]
+                box_.setText(v) if hasattr(box_, "setText") and not hasattr(box_, "setChecked") else box_.setChecked(v) if isinstance(v, bool) else box_.setCurrentIndex(box_.findData(v))
+        return fill
+    forms.append(put(label="Parsel", kind="vector", repeat="list"))
+    w.add_input()
+    assert "Her nesne için" in win.errors.pop() and w.model["inputs"] == []
+    forms.append(put(label="Parsel", kind="vector", repeat="by", by="mahalle"))
+    w.add_input()
+    for tool, source in (("dissolve", "girdi1"), ("buffer", "adim1"), ("centroid", "adim2")):
+        forms.append(lambda d: None)
+        w.add_tool(tool)
+        w.connect_nodes(source, w.model["steps"][-1]["id"])
+    w.edit_rule()
+    assert "araç kutusu seç" in win.errors.pop()
+    w.view.boxes["adim2"].setSelected(True)
+    forms.append(put(of="girdi1", measure="count", op=">", value="1"))
+    w.edit_rule()
+    w.view.scene().clearSelection()
+    w.view.boxes["adim3"].setSelected(True)
+    forms.append(put(after=True))
+    w.edit_rule()
+    assert model.problems(w.model) == [] and w.view.looped == {"girdi1", "adim1", "adim2"}
+    w.tidy()
+    w.grab().save(str(tmp_path / "m.png"))
+    forms.append(lambda d: None)
+    w.run()
+    idle(win)
+    assert win.errors == []
+    made = {l.name: l for l in win.layers}
+    assert len(made["Merkez noktaları" if "Merkez noktaları" in made else w.model["steps"][2]["label"]].gdf) == 1       # yalnızca Yalı'da birden çok parsel var
+    assert list(made["Model - çalışma özeti"].gdf["durum"]) == ["özet", "atlandı", "atlandı"]
+    w.view.scene().clearSelection()
+    w.view.boxes["girdi1"].setSelected(True)
+    w.delete()
+    assert "when" not in w.model["steps"][1]
 
 
 def test_python_panel(win, parcels):
