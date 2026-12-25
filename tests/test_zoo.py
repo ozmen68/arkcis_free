@@ -260,3 +260,55 @@ def test_pixel_tiles_blend(tmp_path, scene, monkeypatch):
         out = deep.pixels(scene, tmp_path / f"{tile}.tif", "x", tile=tile)
         with rasterio.open(out.raster) as d:
             assert (d.read(1) == real).all() if tile == 32 else (d.read(1) == real).mean() > .999
+
+
+def test_tuning_the_tree_model(tmp_path, monkeypatch):
+    """Küçük ağla: çapa eşleme, kayıp, denetim ve kayıt; eğitim hazır modeli geçemezse hazır model saklanır."""
+    from pafta import tune
+    torch = pytest.importorskip("torch")
+    net = nets.retinanet(1, 400)
+    boxes = torch.tensor([[100., 100, 180, 180], [300, 300, 380, 370]])
+    a = torch.cat([net.mid - net.wh / 2, net.mid + net.wh / 2], 1)
+    who = tune._match(torch, a, boxes)
+    assert set(who.unique().tolist()) == {-2, -1, 0, 1}
+    hit = a[who == 0]
+    assert ((hit[:, :2] + hit[:, 2:]) / 2 - 140).abs().max() < 40
+    assert (tune._match(torch, a, boxes[:0]) == -1).all()
+
+    rng = np.random.default_rng(0)
+    im = rng.normal(90, 5, (3, 700, 700))
+    at = [(x, y) for x in range(60, 660, 90) for y in range(60, 660, 90)]
+    for x, y in at:
+        im[1, y - 18:y + 18, x - 18:x + 18] += 90
+    with rasterio.open(tmp_path / "b.tif", "w", driver="GTiff", width=700, height=700, count=3, dtype="uint8", crs="EPSG:32635", transform=rasterio.transform.from_origin(5e5, 44e5, .1, .1)) as d:
+        d.write(im.clip(0, 255).astype("uint8"))
+    trees = core.Layer("t", gpd.GeoDataFrame({"tür": ["çam" if x < 300 else "meşe" for x, _ in at]}, crs=32635,
+                                             geometry=[shapely.box(5e5 + x / 10 - 1.8, 44e5 - y / 10 - 1.8, 5e5 + x / 10 + 1.8, 44e5 - y / 10 + 1.8) for x, y in at]))
+    info = {"task": deep.OBJECT, "bands": [1, 2, 3], "byte": True, "classes": ["Ağaç"], "cell": .1, "form": "kutu", "tile": 400, "pad": 50, "threshold": .3, "overlap": .15,
+            "size": None, "arch": tune.ARCH}
+    tune.save(torch, net, tmp_path / "hazir.onnx", info)
+    monkeypatch.setattr(tune, "MOST", 2)
+    said = []
+    got, turns = deep.train(core.open_raster(tmp_path / "b.tif"), trees, "tür", tmp_path / "yeni.onnx", deep.OBJECT, start=tmp_path / "hazir.onnx", epochs=1, report=said.append)
+    assert got["classes"] == ["meşe", "çam"] and len(turns) == 2 and got["score"] >= got["first"] and any("hazır model" in t for t in said)
+    out = deep.Model(tmp_path / "yeni.onnx").run(np.zeros((1, 3, 400, 400)))
+    assert out[1].shape[1] == 2
+    again = torch.load(tmp_path / "yeni.egitim", weights_only=True)
+    assert again["bilgi"]["arch"] == tune.ARCH and "head.classification_head.cls_logits.weight" in again["net"]
+    with pytest.raises(core.PaftaError, match="nesne"):
+        deep.train(core.open_raster(tmp_path / "b.tif"), trees, "tür", tmp_path / "p.onnx", deep.PIXEL, start=tmp_path / "hazir.onnx")
+
+
+def test_cut_keeps_boxes_on_their_objects():
+    from types import SimpleNamespace
+    from pafta import tune
+    im = np.zeros((3, 576, 576), "float32")
+    im[:, 200:240, 300:360] = 200
+    s = SimpleNamespace(images=[im], known=[np.ones((576, 576), bool)], items=[np.array([[330., 220, 60, 40, 0]])])
+    for seed in range(8):
+        a, ok, box, kind = tune._cut(s, 0, np.random.default_rng(seed))
+        x0, y0, x1, y1 = box[0].astype(int)
+        assert a[:, y0 + 1:y1 - 1, x0 + 1:x1 - 1].min() > 120 and a[0].mean() < 40 and ok.all() and list(kind) == [0]
+    s = SimpleNamespace(images=[im[:, 150:438, 200:488]], known=[np.ones((288, 288), bool)], items=[np.array([[130., 70, 60, 40, 0]])])
+    a, ok, box, _ = tune._cut(s, 0)
+    assert ok.sum() == 288 * 288 and a[0, int(box[0, 1]) + 2, int(box[0, 0]) + 2] == 200

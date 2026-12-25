@@ -438,6 +438,11 @@ def train(layer, labels, field, path, task=PIXEL, area=None, rest=True, cell=0.0
             raise PaftaError(f"Başlangıç modelinin eğitim dosyası bulunamadı: {side.name}. Bu dosya modelle aynı klasörde durmalı.")
         before = torch.load(side, map_location="cpu", weights_only=True)
         old = before["bilgi"]
+        if old.get("arch") == "retinanet":
+            if task != OBJECT:
+                raise PaftaError("Bu başlangıç modeli nesne bulur. “Ne öğrenecek?” için nesneleri bulmayı seç.")
+            from . import tune
+            return tune.train(before, layer, labels, field, path, area, cell, bands, epochs, point, seed, report, stop)
         if old["task"] != task and not old.get("arch"):
             raise PaftaError("Başlangıç modeli başka bir iş için eğitilmiş (piksel / nesne).")
         bands, cell = bands or old["bands"], cell or (old["cell"] if old["task"] == task else 0.0)

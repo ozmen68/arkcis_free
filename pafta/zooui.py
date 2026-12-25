@@ -74,7 +74,7 @@ class Library(QDialog):
                 acts.append(("Lisans metni", lambda _=False, u=e.terms: QDesktopServices.openUrl(QUrl(u))))
             if on:
                 acts += [("Sil", lambda _=False, k=key: self.drop(k)), ("Kullan…", lambda _=False, k=key: self.use(k))]
-                if e.task == deep.PIXEL:
+                if "model.egitim" in e.files:
                     acts.insert(-1, ("Örneklerimle eğit…", lambda _=False, k=key: self.tune(k)))
             else:
                 acts.append(("İndir", lambda _=False, k=key: install(self.host, k, self.fill)))

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import deep, nets
+from . import deep, nets, tune
 from .core import PaftaError
 from .online import AGENT, CACHE
 
@@ -63,10 +63,10 @@ ALL = {e.id: e for e in (
           "CC BY 4.0; omurgası Meta DINOv3 lisanslı (askerî amaçla ve silah işinde kullanılamaz)", "Humanitarian OpenStreetMap Team; omurga: Meta AI, DINOv3", "hotosm/dinov3s-buildings",
           "f7254545dfbbf10a40594d5a5fb62136902000ae", "model.onnx", "9a28e28403accc06c70a3104aedb31eca50401ed23c8ba4314b26357c25e9043", 219_574_600,
           terms="https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md"),
-    Entry("agac", "Ağaç tacı (DeepForest)", deep.OBJECT, "Hava ya da drone görüntüsünde ağaçları tek tek bulur; her ağaç için kutu, güven ve boyut verir.",
+    Entry("agac", "Ağaç tacı (DeepForest)", deep.OBJECT, "Hava ya da drone görüntüsünde ağaçları tek tek bulur; her ağaç için kutu, güven ve boyut verir. Kendi örneklerinle bölgendeki ağaçlara uyarlanabilir.",
           "10 cm hücreli renkli görüntüyle ve ABD ormanlarında eğitildi. Taçların iç içe geçtiği sık ormanda sayım eksik kalabilir.",
           "MIT", "Weecology, DeepForest", "weecology/deepforest-tree", "cc21436bc5d572dde8ff5f93c1e71a32f563cace", "model.safetensors",
-          "d37a7af0b5ba2754282a80d41b4c7b66e8c7149234df5bf3f41bdaf57d329fc8", 129_049_980),
+          "d37a7af0b5ba2754282a80d41b4c7b66e8c7149234df5bf3f41bdaf57d329fc8", 129_049_980, ("model.onnx", "model.egitim")),
     Entry("sinir", "Tıklayarak sınır (SAM 2.1)", OUTLINE, "Tıkladığın bina, tarla, otopark ya da ağacın sınırını kendiliğinden çizer. Kutu ve nokta katmanlarını gerçek sınıra da çevirir.",
           "Nesnenin ne olduğunu söylemez, yalnızca sınırını çizer.", "Apache 2.0", "Meta AI, SAM 2.1; ONNX: vietanhdev", "vietanhdev/segment-anything-2.1-onnx-models",
           "6a3ac868340a3196a349050a6efae22a5acc0330", "sam2.1_hiera_tiny_20260221.zip", "c602cb3f6fd297312a415f885f0df3f0eef9fbb334b069c9d30e828f2ae7c69a", 116_507_723,
@@ -174,8 +174,8 @@ def _tree(raw, work, e):
     torch = nets.torch_()
     net = nets.retinanet(1, 400)
     _load(net, {k.removeprefix("model."): torch.from_numpy(v) for k, v in _safetensors(raw).items()})
-    info = _base(e, classes=["Ağaç"], cell=.1, form="kutu", tile=400, pad=50, threshold=.3, overlap=.15, size=None)
-    deep._export(torch, net.eval(), work / "model.onnx", info, torch.zeros(1, 3, 400, 400), ["kutu", "guven"], None)
+    info = _base(e, classes=["Ağaç"], cell=.1, form="kutu", tile=400, pad=50, threshold=.3, overlap=.15, size=None, arch=tune.ARCH)
+    tune.save(torch, net, work / "model.onnx", info)
 
 
 def _load(net, state):

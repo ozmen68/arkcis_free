@@ -285,7 +285,7 @@ def open_train(host, layer=None, start=""):
         dlg = _Form(host, "Derin öğrenme modeli eğit", fields,
                     "Örneklerin beşte biri denetim için ayrılır; bildirilen başarı bu parçalardan ölçülür. Nesne algılamada çalışma alanındaki bütün nesneler çizilmiş olmalı; "
                     "yarısı çizildiyse çizilen bölgeyi çalışma alanı olarak seç. Eğitim işlemcide dakikalar, büyük veride saatler sürebilir; Vazgeç düğmesi o ana kadarki en iyi modeli saklar. "
-                    "Başlangıç modeli olarak kütüphanedeki arazi örtüsü modeli verilirse ağ görüntüyü tanıyarak başlar; model boyutu o zaman kullanılmaz.", "Eğit")
+                    "Başlangıç modeli olarak kütüphanedeki arazi örtüsü modeli verilirse ağ görüntüyü tanıyarak başlar; ağaç modeli verilirse o model senin ağaçlarına uyarlanır. Model boyutu o zaman kullanılmaz.", "Eğit")
         dlg.widgets["size"].setCurrentIndex(1)
         if dlg.exec() != QDialog.Accepted:
             return None
@@ -323,6 +323,8 @@ def run_train(host, v):
         turns = core.Layer(f"{Path(path).stem} - eğitim turları", gpd.GeoDataFrame(history, geometry=[None] * len(history)))
         host.add_layers([turns, score])
         text = f"Model kaydedildi: {Path(path).name}. Denetim parçalarındaki başarı %{100 * info['score']:.0f}"
+        if "first" in info:     # hazır model uyarlandı
+            text += f" (hazır modelin %{100 * info['first']:.0f})" if info["epochs"] else ". Eğitim hazır modeli geçemedi, hazır model saklandı; daha çok örnek çizmeyi dene"
         host.message.setText(text)
         key = "image_detect" if info["task"] == deep.OBJECT else "image_pixels"
         if host.confirm(f"{text}.\n\nModel şimdi bir görüntüde çalıştırılsın mı?"):
