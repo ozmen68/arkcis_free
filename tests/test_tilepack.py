@@ -67,7 +67,7 @@ def test_vector_tiles_open_as_vector(tmp_path):
     g = gpd.GeoDataFrame({"ad": ["Ankara", "İzmir"]}, geometry=[Point(32.85, 39.93), Point(27.14, 38.42)], crs=4326).to_crs(3857)
     for ext, driver in ((".mbtiles", "MBTiles"), (".pmtiles", "PMTiles")):
         p = tmp_path / f"v{ext}"
-        pyogrio.write_dataframe(g, p, driver=driver, layer="iller", MAXZOOM="6")
+        pyogrio.write_dataframe(g, p, driver=driver, layer="iller", encoding="UTF-8", MAXZOOM="6")
         assert not core.is_raster(p)
         l = tools.open_any(p, core.list_sublayers(p)[0][0])
         assert set(l.gdf["ad"]) == {"Ankara", "İzmir"}

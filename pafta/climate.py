@@ -1,8 +1,12 @@
 """İklim ve hava verisi: NetCDF ve GRIB dosyalarını zamanlı rastere çevirme, dönemlere göre özetleme, yerlerin zaman serisi.
 
 Çevrilen raster bir GeoTIFF'tir; her bandı bir tarihtir ve tarihler PAFTA_ZAMAN etiketinde durur."""
+import atexit
 import json
+import os
 import re
+import shutil
+import tempfile
 import warnings
 from pathlib import Path
 
@@ -46,6 +50,38 @@ class Variable:
         elif len(self.bands) > 1:
             out += f", {len(self.bands)} bant"
         return out
+
+
+def _ansi(path):
+    """NetCDF okuyucusu Windows'ta dosya adını sistemin harf kümesiyle ister; ad ona sığıyor mu?"""
+    if os.name != "nt":
+        return True
+    try:
+        str(path).encode("mbcs")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+_copies = {}
+
+
+def _reachable(path):
+    """Adı okunamayacak dosyanın geçici eşi; program kapanınca silinir."""
+    path = Path(path)
+    if path.suffix.lower() not in (".nc", ".nc4", ".cdf") or _ansi(path):
+        return path
+    info = path.stat()
+    key = (str(path), info.st_mtime_ns, info.st_size)
+    if key not in _copies:
+        base = next((f for f in (tempfile.gettempdir(), os.environ.get("PUBLIC"), os.environ.get("ProgramData")) if f and _ansi(f)), None)
+        try:
+            folder = tempfile.mkdtemp(prefix="pafta_", dir=base)
+            atexit.register(shutil.rmtree, folder, True)
+            _copies[key] = Path(shutil.copyfile(path, Path(folder) / f"veri{path.suffix.lower()}"))
+        except OSError as exc:
+            raise PaftaError(f"{path.name} okunamadı. Dosyayı adı ve klasörü Türkçe harf içermeyen bir yere kopyalayıp yeniden dene.\n{exc}") from exc
+    return _copies[key]
 
 
 def _open(path):
@@ -107,11 +143,12 @@ RAW = {"GRIB_NORMALIZE_UNITS": "NO"}        # GDAL GRIB1'de birimi °C yazıp de
 def variables(path):
     """Dosyadaki haritaya dökülebilir değişkenler."""
     rasterio.env.setenv(**RAW)
+    given, path = Path(path), _reachable(path)
     with _open(path) as src:
         grib, subs = src.driver == "GRIB", src.subdatasets
     out = _grib(path) if grib else [v for s in (subs or [str(path)]) for v in _netcdf(s)]
     if not out:
-        raise PaftaError(f"{Path(path).name} içinde haritaya dökülebilecek değişken bulunamadı.")
+        raise PaftaError(f"{given.name} içinde haritaya dökülebilecek değişken bulunamadı.")
     return out
 
 

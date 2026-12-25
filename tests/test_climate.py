@@ -141,3 +141,13 @@ def test_time_bar_moves_the_raster(win, tmp_path):  # noqa: F811
     assert len(frames) == 3 and (frames[0] != frames[2]).any()
     bar.toggle(False)
     assert l.moment_band() is None
+
+
+def test_file_name_outside_the_system_alphabet(tmp_path, monkeypatch):
+    p = make(tmp_path / "ş.nc", days=3) or tmp_path / "ş.nc"
+    monkeypatch.setattr(climate, "_ansi", lambda path: str(path).isascii())
+    v = climate.variables(p)[0]
+    assert "ş" not in str(v.source) and len(v.bands) == 3
+    assert climate.variables(p)[0].source == v.source                # ikinci kez kopyalanmaz
+    climate.convert(v, tmp_path / "o.tif")
+    assert core.open_raster(tmp_path / "o.tif").moments() is not None
