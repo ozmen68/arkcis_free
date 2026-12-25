@@ -137,7 +137,7 @@ def build(title, layers, crs, extent, base=None, hide=(), detail=0.0):
             body = _raster(l) if l.raster else _vector(l, origin, [f for f in l.fields if (l.name, f) not in hide], detail)
         except PaftaError as exc:
             raise PaftaError(f"{l.name}: {exc}") from exc
-        items.append({"name": l.name, "visible": bool(l.visible), "opacity": l.opacity, "legend": [[str(n), c] for n, c, _ in l.legend()], "far": l.min_scale, "near": l.max_scale, **body})
+        items.append({"name": l.name, "visible": bool(l.visible), "opacity": l.opacity, "legend": [] if l.symbol and l.symbol["kind"] not in (diagrams.RULES, diagrams.TWO) else [[str(n), c] for n, c, _ in l.legend()], "far": l.min_scale, "near": l.max_scale, **body})
         notes.append(l.attribution)
     data = {"title": title, "layers": items, "origin": origin.tolist(), "extent": view.tolist(), "notes": [n for n in dict.fromkeys(notes) if n],
             "base": {"url": base[0], "zmax": base[1], "note": base[2]} if base else None}

@@ -90,7 +90,7 @@ def decode(values, units, calendar="standard"):
             if calendar != "proleptic_gregorian" and first < np.datetime64("1582-10-15"):       # eski takvimle başlayan sayım
                 a = (14 - mo) // 12
                 julian = d + (153 * (mo + 12 * a - 3) + 2) // 5 + 365 * (y + 4800 - a) + (y + 4800 - a) // 4 - 32083
-                first = np.datetime64("1970-01-01", "D") + (julian - 2440588)
+                first = np.datetime64("1970-01-01", "D") + np.timedelta64(julian - 2440588, "D")
             dates = first + days.astype("timedelta64[D]")
         else:
             return None

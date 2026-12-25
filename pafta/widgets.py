@@ -7,7 +7,7 @@ from pyproj import Geod, Transformer
 from PySide6.QtCore import QAbstractTableModel, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, QRectF, QRunnable, QObject, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QPainterPath, QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-                               QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QSpinBox, QStyledItemDelegate, QTableView, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+                               QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QSpinBox, QStyledItemDelegate, QTableView, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from . import core, diagrams, edit, gdb, render, symbology, topology
 
@@ -967,7 +967,8 @@ class StyleDialog(QDialog):
         chosen = dict(s["fields"]) if s.get("kind") in colored else {}
         self.parts = QTableWidget(len(numeric), 2)
         self.parts.setHorizontalHeaderLabels(["Alan", "Renk"])
-        self.parts.setColumnWidth(0, 220)
+        self.parts.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.parts.setColumnWidth(1, 90)
         for i, f in enumerate(numeric):
             cell = QTableWidgetItem(str(f))
             cell.setData(Qt.UserRole, f)
@@ -986,8 +987,9 @@ class StyleDialog(QDialog):
         self.weight = self._combo([("Hepsi eşit", None), *[(str(f), f) for f in numeric]], s.get("field"))
         self.rules = QTableWidget(0, 3)
         self.rules.setHorizontalHeaderLabels(["Ad", "Koşul", "Renk"])
-        self.rules.setColumnWidth(0, 110)
-        self.rules.setColumnWidth(1, 230)
+        self.rules.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.rules.setColumnWidth(0, 85)
+        self.rules.setColumnWidth(2, 90)
         for r in s.get("rules", []):
             self._add_rule(*r)
         add, drop = QPushButton("Kural ekle"), QPushButton("Seçili kuralı sil")

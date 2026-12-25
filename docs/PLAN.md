@@ -34,6 +34,7 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 19. Analiz | Milyarlarca hücreye kadar büyük rasterler, yardımcı veriyle ve Bayes kriging, modellerde tekrar (döngü) ve koşul | Hazır (0.19) |
 | 20. Görüntü ve yapay zekâ | Uydu görüntüsü bulma ve bulutsuz birleştirme, kaydırmalı karşılaştırma, indeks zaman grafiği, tarla sınırı, çok bantlı drone, yazıyla nesne arama, nokta bulutunu yapay zekâyla sınıflama | Hazır (0.21) |
 | 21. Tayf ve zemin hareketi | Mineral ve bitki tayf kitaplığı; hazır InSAR sonuçlarını açma ve yorumlama | Hazır (0.21) |
+| 22. Günlük harita araçları | Arama kutusu, yer imleri, katman süzgeci, otomatik kayıt ve kurtarma, beş yeni gösterim, OpenStreetMap verisi indirme, karo paketi, konumlu PDF, NetCDF ve GRIB | Sürüyor |
 
 Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pro/latest/get-started/overview-of-extensions-in-arcgis-pro.html) alındı. Aşama sırası bizim kararımız: sonraki aşamalar öncekilerin üzerine kurulur.
 
@@ -66,6 +67,11 @@ Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pr
 - Değişim haritası mevsim ve ekin farkını da değişim sayar; iki tarihi yılın aynı döneminden seçmek gerekir.
 - Tayf kitaplığı her pikselde yalnızca en baskın malzemeyi yazar ve aday gösterir; arazi denetimi gerekir. Cuprite (Nevada) uçak görüntüsünde sahanın bilinen ana mineralleri alünit ve kaoliniti buldu, ama Çört, Nahkolit gibi az görülen adların doğruluğu denetlenmedi. Bitkiler tür düzeyinde ayrılamaz. Sentinel-2 ve Landsat'ın bantları yetmez.
 - Zemin hareketi: LiCSAR düzeni ve iki geçişi birleştirme yalnızca yapay veriyle, HyP3 ise 2019 Ridgecrest depreminin gerçek ürünüyle sınandı. Hava etkisi düzeltilmez (yalnızca eğik düzlem çıkarılabilir), kuzey-güney hareket görülmez, çok tarihli zaman serisi hesabı yoktur.
+- OpenStreetMap verisi tek seferde en çok 1.000 km² için iner ve genel sunucunun yoğunluğuna bağlıdır. Daha büyük alan için .pbf dosyası açılır.
+- Karo paketine çevrimiçi altlıklar konmaz; paket en çok 60.000 karodur. Vektör karo paketlerinde karo sınırında bölünen nesneler parçalı gelir; resim taşıyan PMTiles açılmaz.
+- Konumlu PDF'te ISO 32000 (Adobe) düzeni okunur ve yazılır; eski OGC düzenindeki PDF elle yerleştirilir. PDF'in çizgileri görüntü olarak gelir, vektöre çevrilmez.
+- NetCDF ve GRIB beş gerçek dosyayla (düz, 0-360 boylamlı, düzeyli ve eğri ızgaralı) denendi. Eğri ızgara düz ızgaraya çevrilirken değerler biraz yumuşar.
+- Nokta yoğunluğunda noktaların yeri rastgeledir; gerçek konum göstermez. Isı haritası ekrandaki yoğunluğa göre renklenir, yakınlaşınca renkler değişir. Web haritasında ısı haritası, pasta, çubuk ve nokta yoğunluğu sade sembolle görünür.
 - Rotada kavşaklardaki dönüş yasakları, canlı trafik, saat aralığı ve toplu taşıma hesaba katılmaz. Araç planı tek depoyla ve en fazla 400 siparişle çalışır.
 - Türkiye için hazır adres veritabanı yoktur; adres eşleme senin yer verinle, OpenStreetMap adresleriyle ya da çevrimiçi sunucuyla yapılır.
 - Modelde tekrar girdilerle, koşul adımlarla tanımlanır; “koşul sağlanana kadar yinele” türünde döngü ve model içinde model yoktur, bunlar Python betiğiyle yapılır.

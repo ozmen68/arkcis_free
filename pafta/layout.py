@@ -7,7 +7,7 @@ import numpy as np
 from PySide6.QtCore import QByteArray, QMarginsF, QPointF, QRectF, QSizeF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPageLayout, QPageSize, QPainter, QPainterPath, QPdfWriter, QPen
 
-from . import diagrams, render
+from . import diagrams, pdfmap, render
 from .core import PaftaError
 
 PAGES = {"A5": (210, 148), "A4": (297, 210), "A3": (420, 297), "A2": (594, 420), "A1": (841, 594), "A0": (1189, 841)}
@@ -331,7 +331,7 @@ def export(layout, path, layers, crs, project="", fallback=None, dpi=200, progre
     p = QPainter()
     if not p.begin(dev):
         raise PaftaError("Dosya yazılamadı. Başka bir programda açık olabilir.")
-    errors = []
+    errors, frames = [], []
     try:
         for n, (name, ext) in enumerate(pages, 1):
             if n > 1:
@@ -339,10 +339,15 @@ def export(layout, path, layers, crs, project="", fallback=None, dpi=200, progre
             ctx = Context(layers, crs, project, ext, name, n, len(pages), fallback, sources)
             draw_page(p, layout, ctx, dpi)
             errors += ctx.errors
+            frames.append([(it.get("source") or f"Harita {i + 1}", (it["x"], it["y"], it["w"], it["h"]), H, ctx.map_extent(layout, it, i == 0), ctx.of(it)[1])
+                           for i, it in enumerate(ctx.maps(layout))])
             if progress:
                 progress(n, len(pages))
     finally:
         p.end()
-    if not pdf and not dev.save(path):
+    if pdf:
+        del p, dev                                  # dosya kapansın
+        pdfmap.mark(path, frames)
+    elif not dev.save(path):
         raise PaftaError("Dosya yazılamadı. Klasöre yazma iznini kontrol et.")
     return list(dict.fromkeys(errors))

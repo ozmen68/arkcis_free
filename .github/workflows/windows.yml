@@ -49,7 +49,7 @@ jobs:
       - name: Paketi oluştur
         run: >
           pyinstaller --noconfirm --windowed --name Pafta
-          --collect-all pyogrio --collect-all rasterio --collect-all pyproj --collect-all shapely
+          --collect-all pyogrio --collect-all rasterio --collect-all pyproj --collect-all pypdfium2 --collect-all pypdfium2_raw --collect-submodules pypdf --collect-all shapely
           --collect-all psycopg --collect-all psycopg_binary --collect-submodules scipy --collect-submodules sklearn --collect-all numba --collect-all llvmlite --collect-all onnxruntime --collect-all cv2 --collect-submodules onnx --hidden-import torch --collect-submodules skimage.morphology --collect-data skimage --add-data pafta/webmap.html:pafta --add-data pafta/geoit.tif:pafta --add-data pafta/tayf.npz:pafta
           --hidden-import lazrs --hidden-import csv --hidden-import sqlite3 --hidden-import statistics --hidden-import urllib.request
           --hidden-import xml.etree.ElementTree --hidden-import zipfile --hidden-import shutil --hidden-import glob
@@ -90,6 +90,16 @@ jobs:
           if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'Altlık 1 dakikada gelmedi' }
           if ($p.ExitCode -ne 0) { throw "Altlık denemesi başarısız: $($p.ExitCode)" }
           Write-Output 'Altlık HTTPS ile alındı'
+      - name: OpenStreetMap indirmeyi dene
+        continue-on-error: true  # dış sunucuya bağlıdır, paketi engellemez
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $p = Start-Process dist/Pafta/Pafta.exe -ArgumentList '--osm-dene' -PassThru
+          if (-not $p.WaitForExit(240000)) { $p.Kill(); throw 'İndirme 4 dakikada bitmedi' }
+          if (Test-Path pafta_osm_deneme.log) { Get-Content pafta_osm_deneme.log -Encoding utf8 }
+          if ($p.ExitCode -ne 0) { throw "OpenStreetMap denemesi başarısız: $($p.ExitCode)" }
       - uses: actions/upload-artifact@v4
         with:
           name: Pafta-Windows

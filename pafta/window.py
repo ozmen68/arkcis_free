@@ -11,6 +11,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pyogrio
+import rasterio.warp
 import shapely
 from PySide6.QtCore import QCoreApplication, QObject, QRunnable, QSettings, QSize, QStandardPaths, Qt, QThreadPool, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap
@@ -28,7 +29,7 @@ from . import raster, script, tools
 from .georefui import GeorefWindow
 from .layoutui import LayoutWindow
 from .modelui import ModelWindow
-from . import catalog, climate, geocode, places, recovery
+from . import catalog, climate, diagrams, geocode, pdfmap, places, recovery, tilepack
 from . import deepui, droneui, engine, zoo, zooui
 from .shareui import FlowPanel, Sharing
 from .timeui import TimeBar, suggest
@@ -229,6 +230,7 @@ class MainWindow(QMainWindow):
         act(m, "WFS katmanı…", self.add_wfs)
         m.addSeparator()
         out = act(m, "Hızlı harita çıktısı…", self.export_map, "Ctrl+P")
+        act(m, "Karo paketi (internetsiz altlık) yap…", self.make_tiles)
         page = act(m, "Yeni sayfa düzeni…", self.new_layout, "Ctrl+L")
         self.layout_menu = m.addMenu("Sayfa düzenleri")
         self.layout_menu.aboutToShow.connect(self._fill_layouts)
@@ -1346,7 +1348,7 @@ class MainWindow(QMainWindow):
 
     # --- veri açma
     def choose_files(self):
-        pats = " ".join(f"*{e}" for e in sorted((core.VECTOR_EXT | core.RASTER_EXT | climate.EXT) - {".gdb"}))
+        pats = " ".join(f"*{e}" for e in sorted((core.VECTOR_EXT | core.RASTER_EXT | climate.EXT | {".pdf"}) - {".gdb"}))
         files, _ = QFileDialog.getOpenFileNames(self, "Veri aç", "", f"Coğrafi veri ({pats});;Tüm dosyalar (*)")
         if files:
             self.open_paths(files)
@@ -1371,7 +1373,11 @@ class MainWindow(QMainWindow):
                     if len(paths) > 1:
                         raise core.PaftaError("İklim verisi dosyalarını tek tek aç.")
                     return self.open_climate(path)
-                if ext in core.RASTER_EXT:
+                if ext == ".pdf":
+                    if len(paths) > 1:
+                        raise core.PaftaError("PDF dosyalarını tek tek aç.")
+                    return self.open_pdf(path)
+                if core.is_raster(path):
                     jobs.append((path, None, True))
                     continue
                 subs = core.list_sublayers(path)
@@ -1403,6 +1409,66 @@ class MainWindow(QMainWindow):
                 self.error("\n\n".join(bad))
 
         return self.run("Veri okunuyor…", load, show)
+
+    def open_pdf(self, path, values=None):
+        """PDF sayfasını haritaya koyar; koordinatı yoksa coğrafi referanslama penceresini açar."""
+        ok, found = self._try(pdfmap.pages, path)
+        if not ok:
+            return None
+        if values is None:
+            first = next((i for i, (_, geo) in enumerate(found) if geo), 0)
+            dlg = FormDialog(self, "PDF aç", [
+                ("page", "Sayfa", "choice", [(name, i + 1) for i, (name, _) in enumerate(found)]), ("dpi", "Çözünürlük (dpi)", "number", 200.0),
+                ("path", "Çıktı", "save", (tools.free_path(self.folder(), Path(path).stem), "GeoTIFF (*.tif)"))],
+                "Sayfa görüntüye çevrilir. PDF'te koordinat varsa harita yerine oturur; yoksa birkaç nokta göstererek kendin yerleştirirsin.", "Aç")
+            dlg.widgets["page"].setCurrentIndex(first)
+            if dlg.exec() != QDialog.Accepted:
+                return None
+            values = dlg.values()
+
+        def work():
+            geo = pdfmap.convert(path, values["path"], values["page"], values["dpi"])
+            return geo, core.open_raster(values["path"])
+
+        def done(result):
+            geo, layer = result
+            if geo:
+                return self.add_layers([layer])
+            self.message.setText("Bu PDF'te koordinat yok: noktaları göstererek yerleştir")
+            return self._georef(layer)
+        return self.run("PDF çevriliyor…", work, done)
+
+    def make_tiles(self, values=None):
+        """Ekrandaki alanı MBTiles paketine çizer; telefon uygulamaları ve öbür CBS programları internetsiz açar."""
+        if self.crs is None or not self.layers:
+            return self.error("Önce bir katman aç.")
+        extent = self.canvas.extent()
+        if values is None:
+            ok, merc = self._try(lambda: rasterio.warp.transform_bounds(self.crs, "EPSG:3857", *extent))
+            if not ok:
+                return None
+            now = tilepack.zoom_of(merc, self.canvas.width())
+            dlg = FormDialog(self, "Karo paketi yap", [
+                ("low", "En uzak düzey", "number", float(max(0, now - 3))), ("high", "En yakın düzey", "number", float(min(tilepack.MAX_ZOOM, now + 3))),
+                ("form", "Biçim", "choice", list(tilepack.FORMATS.items())),
+                ("path", "Dosya", "save", (tools.free_path(self.folder(), "altlik", ".mbtiles"), "Karo paketi (*.mbtiles)"))],
+                f"Ekrandaki alan, görünen katmanlarla karolara çizilir. Şu anki ayrıntı {now}. düzeydir; her düzey ayrıntıyı ikiye, dosyayı yaklaşık dörde katlar. "
+                "Çevrimiçi altlıklar pakete girmez, çünkü sunucuların kuralları toplu indirmeyi yasaklar.", "Yap")
+            if dlg.exec() != QDialog.Accepted:
+                return None
+            values = dlg.values()
+        path = values["path"] if values["path"].lower().endswith(".mbtiles") else values["path"] + ".mbtiles"
+        if any(l.raster and not l.online and Path(l.raster).resolve() == Path(path).resolve() for l in self.all_layers()):
+            return self.error("Bu dosya projede açık bir katman. Başka bir ad seç.")
+        layers, stop, crs, name = [l.snapshot() for l in self.layers], threading.Event(), self.crs, self.project_name() or "Pafta"
+
+        def done(result):
+            kept, errors = result
+            self.message.setText(f"{kept:,} karo yazıldı: {path}".replace(",", "."))
+            if errors:
+                self.error("Bazı katmanlar çizilemedi:\n" + "\n".join(errors))
+        return self.run("Karolar çiziliyor…", lambda: tilepack.build(layers, extent, crs, path, values["low"], values["high"], values["form"], name,
+                                                                     deepui._reporter(self, stop)), done, cancel=stop.set)
 
     def open_climate(self, path, values=None):
         """NetCDF ya da GRIB: değişken seçilir, zamanlı rastere çevrilir ve zaman çubuğu açılır."""
@@ -1773,6 +1839,9 @@ class MainWindow(QMainWindow):
             layer = self._try(core.open_raster, path)[1]
             if layer is None:
                 return None
+        return self._georef(layer)
+
+    def _georef(self, layer):
         win = GeorefWindow(self, layer)
         self.model_windows = [w for w in self.model_windows if w.isVisible()] + [win]
         win.show()
@@ -2517,6 +2586,23 @@ def self_test():
         photo = drone.read_photo(tmp / "foto.jpg")
         drone._features(photo, 640)
         assert len(photo.keys) > 500 and np.isnan(photo.lat) and droneui.DroneDialog(win).quality.count() == len(drone.QUALITY)
+        square = core.Layer("kare", data)
+        for symbol in ({"kind": "yoğunluk", "fields": [["n", "#d7301f"]], "per": .01, "dot": 3}, {"kind": "pasta", "fields": [["n", "#d7301f"]], "size": 40, "scaled": True}):
+            square.symbol = diagrams.check(square, symbol)
+            page = lay.default("d", "", (5e5, 44e5, 5e5 + 100, 44e5 + 100))
+            assert lay.export(page, str(tmp / "k.pdf"), [square], square.crs) == []
+        assert pdfmap.convert(tmp / "k.pdf", tmp / "k.tif", 1, 60)      # konumlu PDF yazıldı ve geri açıldı
+        assert tilepack.build([square], (5e5, 44e5, 5e5 + 100, 44e5 + 100), square.crs, tmp / "k.mbtiles", 16, 17)[0] and core.open_raster(tmp / "k.mbtiles").raster
+        from scipy.io import netcdf_file
+        with netcdf_file(tmp / "hava.nc", "w") as f:
+            for name, values, unit in (("time", [0, 1, 2], "days since 2024-01-01"), ("lat", [38, 39, 40], "degrees_north"), ("lon", [30, 31, 32, 33], "degrees_east")):
+                f.createDimension(name, len(values))
+                v = f.createVariable(name, "f8", (name,))
+                v[:], v.units = values, unit
+            v = f.createVariable("t2m", "f4", ("time", "lat", "lon"))
+            v[:], v.units = 280, "K"
+        climate.convert(climate.variables(tmp / "hava.nc")[0], tmp / "hava.tif")
+        assert len(core.open_raster(tmp / "hava.tif").moments()) == 3
         import psycopg
         assert psycopg.pq.__impl__ == "binary"
         win.canvas.stop()
@@ -2585,6 +2671,15 @@ def self_test_online():
     assert errors == [] and len({img.pixel(x, y) for x in range(0, 256, 8) for y in range(0, 256, 8)}) > 5, errors
 
 
+def self_test_osm():
+    """OpenStreetMap'in genel sunucusundan küçük bir alanın verisini indirir."""
+    import tempfile
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        path = Path(tmp) / "o.gpkg"
+        names = osm.download((32.850, 39.918, 32.858, 39.923), [t for t in osm.THEMES if t != osm.OWN], path)
+        return "\n".join(f"{n}: {len(core.open_vector(path, n).gdf)} nesne" for n in names)
+
+
 def main():
     if "--betik" in sys.argv:
         rest = sys.argv[sys.argv.index("--betik") + 1:]
@@ -2606,6 +2701,14 @@ def main():
             import traceback
             text, code = traceback.format_exc(), 1
         Path("pafta_model_deneme.log").write_text(text, encoding="utf-8")
+        return code
+    if "--osm-dene" in sys.argv:
+        try:
+            text, code = self_test_osm(), 0
+        except Exception:
+            import traceback
+            text, code = traceback.format_exc(), 1
+        Path("pafta_osm_deneme.log").write_text(text, encoding="utf-8")
         return code
     if "--self-test-online" in sys.argv:
         self_test_online()

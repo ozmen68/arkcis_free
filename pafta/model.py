@@ -267,8 +267,9 @@ def files(folder, kind):
     folder = Path(str(folder))
     if not folder.is_dir():
         raise PaftaError(f"Klasör yok: {folder}")
-    known = core.RASTER_EXT if kind == "raster" else core.CLOUD_EXT if kind == "cloud" else core.VECTOR_EXT
-    return [(p.stem, p) for p in sorted(folder.iterdir(), key=lambda p: core.fold(p.name)) if p.suffix.lower() in known and not p.name.startswith(".")]
+    fits = core.is_raster if kind == "raster" else (lambda p: p.suffix.lower() in core.CLOUD_EXT) if kind == "cloud" else (
+        lambda p: p.suffix.lower() in core.VECTOR_EXT and not core.is_raster(p))
+    return [(p.stem, p) for p in sorted(folder.iterdir(), key=lambda p: core.fold(p.name)) if not p.name.startswith(".") and fits(p)]
 
 
 def turns(node, value):

@@ -350,7 +350,7 @@ def batch(tool_id, values, key, items, folder, report=lambda n, total, text: Non
 
 
 def open_any(path, sublayer=None):
-    if Path(path).suffix.lower() in core.RASTER_EXT:
+    if core.is_raster(path):
         return core.open_raster(path)
     if sublayer is None:
         subs = core.list_sublayers(path)

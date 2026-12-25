@@ -24,7 +24,18 @@ PALETTE = ["#2a78b5", "#e07b39", "#3f9b62", "#b5485d", "#7a62b3", "#b59a2a",
 RASTER_EXT = {".tif", ".tiff", ".img", ".jp2", ".vrt", ".asc", ".dem", ".hgt", ".png", ".jpg", ".jpeg", ".bag", ".dt0", ".dt1", ".dt2"}
 CLOUD_EXT = {".las", ".laz"}
 VECTOR_EXT = {".shp", ".gpkg", ".geojson", ".json", ".kml", ".dxf", ".gml", ".fgb", ".csv", ".gdb", ".osm", ".pbf", ".las", ".laz", ".glb",
-              ".xlsx", ".ods", ".gpx", ".tab", ".mif", ".000", ".dgn"}
+              ".xlsx", ".ods", ".gpx", ".tab", ".mif", ".000", ".dgn", ".mbtiles", ".pmtiles"}
+
+
+def is_raster(path):
+    """Dosya raster olarak mı açılır? MBTiles paketi iki türden de olabilir."""
+    ext = Path(path).suffix.lower()
+    if ext == ".mbtiles":
+        from . import tilepack
+        return not tilepack.is_vector(path)
+    return ext in RASTER_EXT
+
+
 # Deniz haritalarında (S-57) her iskandil ayrı nokta olsun, derinliği alana yazılsın
 pyogrio.set_gdal_config_options({"OGR_S57_OPTIONS": "SPLIT_MULTIPOINT=ON,ADD_SOUNDG_DEPTH=ON,RETURN_PRIMITIVES=OFF"})
 EXPORT_DRIVERS = {".gpkg": "GPKG", ".shp": "ESRI Shapefile", ".geojson": "GeoJSON", ".json": "GeoJSON",

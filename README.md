@@ -4,12 +4,17 @@ Windows için bağımsız, Türkçe masaüstü CBS uygulaması. ArcGIS Pro gerek
 
 Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarımı içermez.
 
-## Sürüm 0.21
+## Sürüm 0.22
 
 - **Veri:** `.gdb`, Shapefile, GeoPackage, GeoJSON, KML, DXF, GML, CSV, OpenStreetMap (.osm, .pbf), LiDAR (.las, .laz), deniz haritası (S-57 .000), DGN, BAG, DTED ve GeoTIFF açar. `.gdb`, Shapefile, GeoPackage, GeoJSON ve CSV, Excel, ODS, KML, GML, DXF, FlatGeobuf, GPX ve MapInfo olarak kaydeder.
 - **Harita:** bir projede birden çok harita, gezinme, ölçek, koordinat dönüşümü, uzunluk ve alan ölçümü. Çizim arka planda yapılır; çok büyük görüntülerin yalnızca ekrandaki kısmı okunur.
 - **Sembol ve etiket:** kategori, dereceli renk ve boyut (doğal kırılma, eşit adet, eşit aralık, standart sapma), renk rampaları, tarama, çizgi ve nokta biçimleri, ifadeyle etiket, ölçeğe göre görünürlük.
-- **Çevrimiçi:** OpenStreetMap, XYZ, WMS, WMTS ve WFS katmanları.
+- **Özel gösterimler:** ısı haritası, pasta ve çubuk grafik, nokta yoğunluğu, iki değişkenli renk ve koşullara göre sembol (Katman > Görünüm).
+- **Arama ve gezinme:** üstteki kutudan yer adı, koordinat (derece, UTM, harita metresi, harita bağlantısı) ya da katmandaki kayıt arama; yer imleri; katman süzgeci.
+- **Kurtarma:** açık çalışma üç dakikada bir yedeklenir; program beklenmedik biçimde kapanırsa açılışta geri getirilir.
+- **Çevrimiçi:** OpenStreetMap, XYZ, WMS, WMTS ve WFS katmanları. Ekrandaki alanın OpenStreetMap verisini (yol, bina, iş yeri, su, arazi kullanımı, toplu taşıma, sınır, adres ya da kendi etiketin) düzenlenebilir katman olarak indirme.
+- **İnternetsiz altlık:** haritayı karo paketine (MBTiles) çevirme; MBTiles ve PMTiles paketlerini açma.
+- **İklim ve hava verisi:** NetCDF ve GRIB açma, zaman çubuğuyla oynatma, ay, mevsim ve yıl özetleri, uzun yıllardan fark, yerlerin zaman serisi grafiği.
 - **Sayfa düzeni:** sürükleyerek düzenlenen sayfalar; harita, lejant, tablo, ölçek, metin ve resim öğeleri; seri pafta.
 - **Tablo:** sıralama, seçim, hücre düzenleme, özniteliğe ve konuma göre seçim.
 - **Çizim ve düzenleme:** yeni katman, nokta/çizgi/alan çizimi, köşe düzenleme, taşıma, bölme, birleştirme, silme, yakalama, geri al ve yinele.
@@ -40,7 +45,7 @@ Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarım
 - **İş akışı:** adım listesi, sorumlu ve notlar; adımın aracı panelden açılır ve çalışınca adım kendiliğinden biter. İşlem geçmişinden de oluşturulur.
 - **Sektör:** 26 araç. Ölçülü yol ve kilometraj, olay tabloları, kalibrasyon; pist engel yüzeyleri ve engel denetimi; Türkiye pafta bölümlemesi, grid, genelleştirme; iskandil seyreltme, derinlik alanları, omurga altı açıklığı, taban şekilleri; plandan oda çıkarma ve katlar arası rota.
 - **Otomasyon:** aranabilir araç kutusu, toplu çalıştırma, yeniden açılabilen işlem geçmişi, kutularla model kurma (her il, dosya ya da değer için tekrar; koşullu adımlar), Python penceresi, eklentiler.
-- **Çıktı:** PDF ya da PNG.
+- **Çıktı:** PDF ya da PNG. PDF koordinat taşır; Acrobat, Avenza Maps ve CBS programları konumu okur. Koordinatlı PDF haritalar da açılır, koordinatsız olan elle yerleştirilir.
 
 ### Düzenlemeler nereye kaydedilir?
 
