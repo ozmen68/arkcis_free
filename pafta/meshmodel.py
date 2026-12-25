@@ -17,6 +17,7 @@ from pyproj import CRS, Transformer
 from scipy import sparse
 from scipy.spatial import Delaunay
 
+from . import gltf
 from .core import Layer, PaftaError
 
 EXT = ".glb"
@@ -284,18 +285,18 @@ def write_glb(path, parts, crs, origin):
 
 
 def read_glb(path):
-    """Pafta'nın yazdığı .glb -> parçalar, koordinat sistemi, başlangıç noktası"""
+    """.glb -> parçalar, koordinat sistemi (dosyada yoksa None), başlangıç noktası"""
     raw = Path(path).read_bytes()
+    head, _ = gltf.split(raw)
+    size = struct.unpack("<I", raw[12:16])[0]
     try:
-        kind, _, _ = struct.unpack("<4sII", raw[:12])
-        size = struct.unpack("<I", raw[12:16])[0]
-        head = json.loads(raw[20:20 + size])
         where = head["asset"]["extras"]
         crs, origin = CRS(where["crs"]), np.array(where["origin"], float)
-        if kind != b"glTF":
-            raise ValueError
-    except (struct.error, ValueError, KeyError, TypeError) as exc:
-        raise PaftaError(f"{Path(path).name}: konumu belli bir 3B model değil. Şimdilik yalnızca Pafta'nın drone fotoğraflarından ürettiği .glb dosyaları açılıyor.") from exc
+    except (ValueError, KeyError, TypeError):           # başka programın modeli
+        parts = gltf.Glb(raw, (Path(path).parent, Path(path).parent)).parts()
+        if not parts:
+            raise PaftaError(f"{Path(path).name} içinde yüzey yok.") from None
+        return gltf.ground(parts)
     base = 28 + size
     chunk = lambda i: raw[base + head["bufferViews"][i]["byteOffset"]:][:head["bufferViews"][i]["byteLength"]]
     arr = lambda i, t, k: np.frombuffer(chunk(head["accessors"][i]["bufferView"]), t).reshape(-1, k)
@@ -331,7 +332,24 @@ def write_obj(path, parts, crs, origin):
 
 # --- katman ve sahne
 def is_model(layer):
-    return layer.kind == "vector" and str(layer.path or "").lower().endswith(EXT)
+    return layer.kind == "vector" and is_file(layer.path)
+
+
+def is_file(path):
+    path = str(path or "")
+    if path.lower().endswith(EXT):
+        return True
+    if not path.lower().endswith(".json"):
+        return False
+    try:
+        return _tiles(path, os.path.getmtime(path))
+    except OSError:
+        return False
+
+
+@functools.lru_cache(64)
+def _tiles(path, _):
+    return gltf.is_tileset(path)
 
 
 def open_model(path):
@@ -339,7 +357,8 @@ def open_model(path):
     parts, crs, origin = load(path)
     edge = shapely.union_all([_outline(p, f) for p, f, _, _ in parts])
     edge = shapely.transform(edge, lambda c: c + origin[:2])
-    layer = Layer(Path(path).stem, gpd.GeoDataFrame({"ad": [Path(path).stem], "üçgen": [sum(len(f) for _, f, _, _ in parts)]}, geometry=[edge], crs=crs))
+    name = Path(path).parent.name if Path(path).name.lower() == "tileset.json" else Path(path).stem
+    layer = Layer(name, gpd.GeoDataFrame({"ad": [name], "üçgen": [sum(len(f) for _, f, _, _ in parts)]}, geometry=[edge], crs=crs))
     layer.opacity = .35
     return layer
 
@@ -364,7 +383,10 @@ def load(path):
 
 @functools.lru_cache(2)
 def _load(path, _):
-    return read_glb(path)
+    if path.lower().endswith(EXT):
+        return read_glb(path)
+    from .core import progress
+    return gltf.tileset(path, lambda t: progress[0](t))[:3]
 
 
 def meshes(model, layer):
@@ -373,7 +395,8 @@ def meshes(model, layer):
     out = []
     x0, y0, x1, y1 = model.extent
     parts, crs, origin = load(layer.path)
-    move = None if crs == CRS(model.crs) else Transformer.from_crs(crs, model.crs, always_xy=True)
+    crs = crs or layer.gdf.crs          # konumu dosyada yazmayan modelde kullanıcının seçtiği sistem
+    move = None if crs is None or crs == CRS(model.crs) else Transformer.from_crs(crs, model.crs, always_xy=True)
     for p, f, uv, img in parts:
         q = p + origin
         if move is not None:

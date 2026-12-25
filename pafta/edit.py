@@ -18,7 +18,7 @@ from pyproj import Transformer
 from shapely.ops import split as _split
 
 from .core import PaftaError, Layer, add_measures, attribute_mask, to_float, export, open_vector, source_stamp
-from .core import _rules as core_rules
+from .core import _model as core_model, _rules as core_rules
 
 
 # --- geri alma --------------------------------------------------------------
@@ -574,6 +574,8 @@ def check_saveable(layer):
         raise PaftaError(f"{ext} biçiminde kaynağa kayıt desteklenmiyor." + advice)
     if not path.exists():
         raise PaftaError(f"Kaynak dosya yerinde yok: {path}" + advice)
+    if core_model(path):
+        raise PaftaError(f"{path.name} bir 3B kent ya da yapı modeli; üzerine yazılırsa yüzey ve nesne yapısı kaybolur." + advice)
     if layer.stamp is None or source_stamp(path) != layer.stamp:
         raise PaftaError(f"{path.name} açıldıktan sonra başka bir program tarafından değiştirilmiş." + advice)
     info = pyogrio.read_info(path, layer=layer.sublayer) if layer.sublayer else pyogrio.read_info(path)

@@ -23,7 +23,7 @@ PALETTE = ["#2a78b5", "#e07b39", "#3f9b62", "#b5485d", "#7a62b3", "#b59a2a",
            "#2f9c9c", "#8c5a3c", "#d060a0", "#5b6b7a", "#7fae2e", "#4650a8"]
 RASTER_EXT = {".tif", ".tiff", ".img", ".jp2", ".vrt", ".asc", ".dem", ".hgt", ".png", ".jpg", ".jpeg", ".bag", ".dt0", ".dt1", ".dt2"}
 CLOUD_EXT = {".las", ".laz"}
-VECTOR_EXT = {".shp", ".gpkg", ".geojson", ".json", ".kml", ".dxf", ".gml", ".fgb", ".csv", ".gdb", ".osm", ".pbf", ".las", ".laz", ".glb",
+VECTOR_EXT = {".shp", ".gpkg", ".geojson", ".json", ".kml", ".dxf", ".gml", ".fgb", ".csv", ".gdb", ".osm", ".pbf", ".las", ".laz", ".glb", ".ifc", ".citygml", ".jsonl",
               ".xlsx", ".ods", ".gpx", ".tab", ".mif", ".000", ".dgn", ".mbtiles", ".pmtiles"}
 
 
@@ -480,10 +480,16 @@ def to_float(text):
 
 
 # --- açma ve kaydetme ----------------------------------------------------
+def _model(path):
+    """Kent ya da yapı modeli dosyasını açan modül; başka dosyada None."""
+    from . import citymodel, ifcmodel, meshmodel
+    return ifcmodel if ifcmodel.is_ifc(path) else meshmodel if meshmodel.is_file(path) else citymodel if citymodel.sniff(path) else None
+
+
 def list_sublayers(path):
     if Path(path).suffix.lower() in CLOUD_EXT:
         return [(Path(path).stem, "Point")]
-    if Path(path).suffix.lower() == ".glb":
+    if _model(path):
         return [(Path(path).stem, "Polygon")]
     try:
         found = [(str(n), t) for n, t in pyogrio.list_layers(path)]
@@ -538,9 +544,8 @@ def open_vector(path, sublayer=None) -> Layer:
         elif Path(path).suffix.lower() in CLOUD_EXT:
             from . import cloud
             layer, sublayer = cloud.open_cloud(path), None
-        elif Path(path).suffix.lower() == ".glb":
-            from . import meshmodel
-            layer, sublayer = meshmodel.open_model(path), None
+        elif _model(path):
+            layer, sublayer = _model(path).open_model(path), None
         else:
             layer = layer_from_source(path, name, **opts)
     except Exception as exc:
