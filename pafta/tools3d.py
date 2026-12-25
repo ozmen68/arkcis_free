@@ -6,7 +6,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
-from . import cloud, cloudnet, core, network, surface, symbology
+from . import citymodel, cloud, cloudnet, core, ifcmodel, network, surface, symbology
 from .core import Layer, PaftaError
 
 DEM = ("dem", "Yükseklik rasteri", "raster", None)
@@ -108,6 +108,35 @@ def _buildings(v, path):
     return out
 
 
+def _copc(v, path):
+    out = Path(v["file"])
+    if not v["file"].strip():
+        raise PaftaError("Çıktı dosyasını seç.")
+    out = out if out.suffix.lower() in cloud.EXT else out.with_name(out.name + ".laz")
+    core.progress[0]("Alana düşen noktalar okunuyor…")
+    cloud.copc(v["source"], out, v["area"], v["spacing"])
+    return core.open_vector(out)
+
+
+def _cityjson(v, path):
+    out = Path(v["file"])
+    if not v["file"].strip():
+        raise PaftaError("Çıktı dosyasını seç.")
+    if out.suffix.lower() != ".json":
+        out = out.with_name(out.name + ".city.json")
+    if not out.is_absolute() or not out.parent.is_dir():
+        raise PaftaError("Çıktı dosyasının tam yolunu yaz.")
+    citymodel.write(v["layer"], out, v["height"] or v["fixed"], v["dem"])
+    return core.open_vector(out)
+
+
+def _ifc(v, path):
+    crs = core.parse_crs(v["crs"])
+    if crs is None or not crs.is_projected:
+        raise PaftaError("Metre birimli bir koordinat sistemi yaz. Örnek: 5254")
+    return ifcmodel.open_model(v["file"], crs, (v["x"], v["y"], v["z"]), v["turn"], lambda t: core.progress[0](t))
+
+
 def _summary(v, path):
     return Layer(f"{Path(v['cloud'].path).stem} özeti", cloud.summary(v["cloud"].path))
 
@@ -164,6 +193,15 @@ TOOLS = {
     "cloud_extract": ("LiDAR", "Nokta bulutunu kes ve süz", "Sınıfa ve alana göre süzüp yeni dosyaya yazar. " + CLASS,
                       [CLOUD, ("classes", "Sınıflar (virgülle; boş: hepsi)", "text", ""), ("area", "Alan", "polygons", "Bütün dosya"),
                        ("every", "Kaç noktada bir alınsın", "number", 1.0), LAZ], _write(_extract), None, None),
+    "cloud_copc": ("LiDAR", "Büyük buluttan alan al (COPC)", "Bilgisayardaki ya da internetteki .copc.laz dosyasının yalnızca çalışma alanına düşen noktalarını okur; dosyanın tamamı inmez.",
+                   [("source", "Dosya yolu ya da internet adresi", "text", ""), ("area", "Çalışma alanı", "polygons", None), ("spacing", "Nokta aralığı (dosya birimi, 0: hepsi)", "number", 0.0), LAZ],
+                   _copc, None, None),
+    "city_write": ("Kent modeli", "Binaları CityJSON olarak yaz", "Düz bina alanlarını yükselterek ya da 3B yüzeyleri olduğu gibi CityJSON 2.0 dosyasına yazar.",
+                   [("layer", "Binalar", "polygons", None), ("height", "Yükseklik alanı (m ya da kat)", "number_field:layer", "Sabit yükseklik kullan"), ("fixed", "Sabit yükseklik (m)", "number", 6.0),
+                    ("dem", "Taban yüksekliği", "raster", "Sıfır kotu"), ("file", "Çıktı (.city.json)", "file", "CityJSON (*.city.json *.json)")], _cityjson, None, None),
+    "city_ifc": ("Kent modeli", "IFC modelini yerine oturt", "Konumu yazılmamış ya da yanlış yazılmış yapı modelini açar. Modelin sıfır noktasının haritadaki yerini ve kuzeyden dönüklüğünü ver.",
+                 [("file", "Yapı modeli", "open", "IFC (*.ifc)"), ("crs", "EPSG kodu", "text", "5254"), ("x", "Sıfır noktası doğu (m)", "number", 0.0), ("y", "Sıfır noktası kuzey (m)", "number", 0.0),
+                  ("z", "Sıfır noktası kotu (m)", "number", 0.0), ("turn", "Dönüklük (derece, saat yönünün tersine)", "number", 0.0)], _ifc, None, None),
     "cloud_crs": ("LiDAR", "Nokta bulutuna koordinat sistemi yaz", "Sistemi yazılmamış dosya için. Koordinatlar değişmez.",
                   [CLOUD, ("crs", "EPSG kodu", "text", "5254"), LAZ], _write(_set_crs), None, None),
 }

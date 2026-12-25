@@ -342,6 +342,12 @@ class MainWindow(QMainWindow):
                     groups[t.group] = m.addMenu(t.group.removeprefix(family + ": "))
                 act(groups[t.group], t.title + "…", lambda k=t.id: self.run_tool(k))
 
+        m = self.menuBar().addMenu("Saha")
+        act(m, "Telefonla veri topla…", self.open_field)
+        act(m, "Konumlu fotoğraf ekle…", self.add_photos)
+        act(m, "Fotoğraf klasörü ekle…", lambda: self.add_photos(True))
+        act(m, "Fotoğraf penceresi", self.open_photos, "Ctrl+Shift+O")
+
         m = self.menuBar().addMenu("Harita")
         act(m, "Yeni harita…", self.new_map)
         act(m, "Haritayı yeniden adlandır…", self.rename_map)
@@ -562,6 +568,27 @@ class MainWindow(QMainWindow):
             old.fill_areas()
             return old.raise_()
         return self._tool_window(lambda: SatelliteWindow(self))
+
+    def open_field(self):
+        from .fieldui import FieldWindow
+        old = next((w for w in self.model_windows if isinstance(w, FieldWindow) and w.isVisible()), None)
+        return old.raise_() if old else self._tool_window(lambda: FieldWindow(self))
+
+    def add_photos(self, folder=False):
+        from . import photoui
+        if folder:
+            path = QFileDialog.getExistingDirectory(self, "Fotoğraf klasörü")
+            return photoui.add(self, [path]) if path else None
+        return photoui.add(self)
+
+    def open_photos(self):
+        from .photoui import PhotoWindow
+        old = next((w for w in self.model_windows if isinstance(w, PhotoWindow) and w.isVisible()), None)
+        if old:
+            old.fill()
+            old.follow()
+            return old.raise_()
+        return self._tool_window(lambda: PhotoWindow(self))
 
     def compare(self):
         """İki katman arasında sürüklenen perde; açıksa kapatır."""
@@ -2591,6 +2618,30 @@ def self_test():
         v, f = meshmodel.triangulate(high, 1.0, 500)
         meshmodel.write_glb(tmp / "m.glb", [(v, f, v[:, :2] / 30, np.full((8, 8, 3), 90, "uint8"))], 5254, (5e5, 44e5, 0))
         assert meshmodel.is_model(core.open_vector(tmp / "m.glb"))
+        import DracoPy
+        cube = DracoPy.decode(DracoPy.encode(v, f))
+        assert len(cube.faces) == len(f)
+        import ifcopenshell
+        import ifcopenshell.geom
+        import ifcopenshell.util.element
+        ifc = ifcopenshell.file(schema="IFC4")
+        ifc.createIfcWall(ifcopenshell.guid.new(), None, "Duvar")
+        assert ifc.by_type("IfcWall") and ifcopenshell.geom.settings() is not None
+        from . import citymodel, field, photos
+        house = core.Layer("ev", gpd.GeoDataFrame({"kat": [2]}, geometry=[shapely.box(5e5, 44e5, 5e5 + 9, 44e5 + 9)], crs=5254))
+        assert citymodel.write(house, tmp / "ev.city.json", 6.0) == 1 and len(core.open_vector(tmp / "ev.city.json").gdf) == 3
+        assert photos.look(np.zeros((40, 80, 3), "uint8"), 10, 5, 90, 32, 24).shape == (24, 32, 3)
+        saha = field.Collector("Deneme", field.parse("ad, durum: iyi/kötü"), tmp / "saha", 0)
+        try:
+            import ssl
+            import urllib.request
+            loose = ssl.create_default_context(cafile=str(field.store()))
+            with urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=loose)).open(saha.url, timeout=10) as r:
+                assert "Deneme" in r.read().decode()
+        finally:
+            saha.stop()
+        import segno
+        assert segno.make(saha.url).symbol_size()[0] > 20
         r = np.random.default_rng(0)
         a, b = r.normal(size=80), r.normal(size=80)
         many = core.Layer("i", gpd.GeoDataFrame({"a": a, "b": b, "y": a - b + r.normal(size=80) * .1, "s": np.where(a > 0, "x", "z"), "t": pd.Timestamp("2024-01-01") + pd.to_timedelta(np.arange(80) * 3, "D")},

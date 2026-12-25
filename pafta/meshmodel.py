@@ -389,8 +389,17 @@ def _load(path, _):
     return gltf.tileset(path, lambda t: progress[0](t))[:3]
 
 
+@functools.lru_cache(16)
+def _own(path, _):
+    """Pafta'nın drone fotoğraflarından ürettiği model mi? Zemini de içerir, altındaki arazi gizlenir."""
+    if not path.lower().endswith(EXT):
+        return False
+    with open(path, "rb") as f:
+        return b'"generator": "Pafta"' in f.read(4096)
+
+
 def meshes(model, layer):
-    """Sahne için kaplamalı yüzler; modelin altındaki arazi gizlenir."""
+    """Sahne için yüzler."""
     from .scene3d import Mesh
     out = []
     x0, y0, x1, y1 = model.extent
@@ -404,8 +413,11 @@ def meshes(model, layer):
         on = (q[:, 0] >= x0) & (q[:, 0] <= x1) & (q[:, 1] >= y0) & (q[:, 1] <= y1)
         f = f[on[f].all(1)]
         if len(f):
-            out.append(Mesh(layer.name, q, f, uv=np.column_stack([uv[:, 0], 1 - uv[:, 1]]), texture=img))
-    if out:
+            if img.shape[:2] == (2, 2):         # kaplamasız yüz: düz renk, sahnenin ışığıyla
+                out.append(Mesh(layer.name, q, f, colors=np.broadcast_to(img[0, 0], (len(q), 3)).copy()))
+            else:
+                out.append(Mesh(layer.name, q, f, uv=np.column_stack([uv[:, 0], 1 - uv[:, 1]]), texture=img))
+    if out and _own(str(layer.path), os.path.getmtime(layer.path)):
         geo = (layer.gdf.geometry.to_crs(model.crs) if layer.gdf.crs is not None else layer.gdf.geometry).values
         h, w = model.ground.shape
         step = max((x1 - x0) / (w - 1), (y1 - y0) / (h - 1))

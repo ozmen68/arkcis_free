@@ -37,6 +37,7 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 22. Günlük harita araçları | Arama kutusu, yer imleri, katman süzgeci, otomatik kayıt ve kurtarma, beş yeni gösterim, OpenStreetMap verisi indirme, karo paketi, konumlu PDF, NetCDF ve GRIB | Sürüyor |
 | 23. Türkiye'de ölçme ve imar | Nokta listeleri, özet çizelgesi, ortak noktalarla dönüşüm, sayıyla çizim, ölçülendirme, ifraz, tevhid, 18. madde uygulaması, aplikasyon ve röperli kroki | Sürüyor |
 | 24. Arazi, su ve afet | Su baskını ve su düzeyi çubuğu, dere taşkını, yer şekilleri, arazi indeksleri, sırt ve alt havzalar, RUSLE toprak kaybı, heyelan duyarlılığı, yükseklik modelini ve nokta bulutunu elle düzeltme | Sürüyor |
+| 25. 3B kent ve saha | CityGML, CityJSON, IFC, 3D Tiles ve glTF açma, CityJSON yazma, internetten COPC okuma, telefonla veri toplama, konumlu ve 360° fotoğraflar | Sürüyor |
 
 Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pro/latest/get-started/overview-of-extensions-in-arcgis-pro.html) alındı. Aşama sırası bizim kararımız: sonraki aşamalar öncekilerin üzerine kurulur.
 
@@ -103,3 +104,6 @@ Bunlar yalnızca yazılımla karşılanamaz; açık bir karşılık seçilecek:
 - Su baskını durgun su hesabıdır: akış hızı, süre, kanal kapasitesi ve yağış-akış modeli yok.
 - Heyelan duyarlılığı yalnızca yapay veriyle ve bilinen yanıtla sınandı; gerçek bir heyelan envanteriyle denenmedi. RUSLE için R ve K değerleri kullanıcıdan istenir.
 - Nokta bulutunu elle düzenleme en çok 60 milyon noktalık dosyayla çalışır.
+- Kent ve yapı modelleri 3B sahnede görünür ama kaplama resimleri (CityGML) okunmaz; kaynağına geri yazılmaz. IFC'de yalnızca gövde, kat, malzeme ve hacim alınır.
+- 3D Tiles yalnızca bilgisayardaki dosyadan açılır; nokta bulutu, çoğaltılmış nesne (i3dm) ve örtük (implicit) karolar atlanır, KTX2 ve meshopt sıkıştırması okunmaz.
+- Telefonla toplamada sayfa sahadayken açık kalmalı; bağlantı yokken yeniden açılmaz. Telefon sertifika uyarısı verir. Yalnızca nokta toplanır; gerçek bir telefonla henüz denenmedi.

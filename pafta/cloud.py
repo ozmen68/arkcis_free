@@ -3,6 +3,9 @@
 Dosyalar parça parça okunur; milyarlarca nokta belleğe alınmaz. Haritada seyreltilmiş bir örnek görünür,
 araçlar ise dosyanın tamamını kullanır."""
 import os
+import re
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import geopandas as gpd
@@ -390,3 +393,96 @@ def buildings(path, cell=1.0, least=20.0):
 def set_crs(path, out, text):
     """Koordinat sistemi yazılmamış dosyaya sistem ekler; koordinatları değiştirmez."""
     return _copy(path, out, lambda p: p, parse_crs(text))
+
+
+# --- COPC: yalnızca gereken yeri okuma
+class _Remote:
+    """İnternetteki dosyanın istenen baytları. laspy'nin beklediği dosya arayüzü."""
+
+    def __init__(self, url):
+        self.url, self.at, self.taken = url, 0, 0
+
+    def seek(self, at, whence=0):
+        if whence == 2:
+            raise OSError("Dosyanın sonundan okunamaz.")
+        self.at = at + (self.at if whence == 1 else 0)
+        return self.at
+
+    def tell(self):
+        return self.at
+
+    def read(self, n=-1):
+        if n == 0:
+            return b""
+        got = self.part(self.at, n if n > 0 else 65536)
+        self.at += len(got)
+        return got
+
+    def part(self, at, n):
+        ask = urllib.request.Request(self.url, headers={"User-Agent": "Pafta", "Range": f"bytes={at}-{at + n - 1}"})
+        error = None
+        for _ in range(3):
+            try:
+                with urllib.request.urlopen(ask, timeout=30) as r:
+                    if r.status != 206:
+                        raise PaftaError("Sunucu dosyayı parça parça vermiyor. Dosyayı indirip bilgisayarından aç.")
+                    got = r.read(n + 1)
+                    self.taken += len(got)
+                    return got[:n]
+            except urllib.error.HTTPError as exc:
+                raise PaftaError(f"Dosya alınamadı ({exc.code}): {self.url[:120]}") from exc
+            except OSError as exc:
+                error = exc
+        raise PaftaError(f"İnternetten okunamadı: {error}")
+
+    def close(self):
+        pass
+
+
+def copc(source, out, area, spacing=0.0, most=60_000_000):
+    """COPC dosyasının (yerel ya da internet adresi) yalnızca `area` içindeki noktalarını yeni dosyaya yazar. spacing: istenen nokta aralığı (dosya birimi; 0: hepsi)."""
+    from laspy.copc import Bounds, CopcReader
+    source, out = str(source).strip().strip('"'), Path(out)
+    remote = re.match(r"https?://", source, re.I)
+    if out.suffix.lower() not in EXT or not out.is_absolute() or not out.parent.is_dir():
+        raise PaftaError("Çıktı için .laz ya da .las uzantılı tam bir dosya yolu yaz.")
+    if out.exists():
+        raise PaftaError(f"{out.name} zaten var. Başka bir ad seç.")
+    if spacing < 0:
+        raise PaftaError("Nokta aralığı eksi olamaz.")
+    part = out.with_name(f".{out.stem}.{os.getpid()}{out.suffix}")
+    try:
+        with CopcReader(_Remote(source)) if remote else CopcReader.open(source) as r:
+            crs, g = crs_of(r.header), area.subset()
+            if crs is not None and g.crs is not None:
+                g = g.to_crs(crs)
+            shape = shapely.union_all(g.geometry.values)
+            x0, y0, x1, y1 = shape.bounds
+            low, high = r.header.mins, r.header.maxs
+            if x1 < low[0] or x0 > high[0] or y1 < low[1] or y0 > high[1]:
+                raise PaftaError("Çalışma alanı nokta bulutunun dışında." + ("" if crs is not None else " Dosyada koordinat sistemi yazmıyor; alan dosyanın koordinatlarında olmalı."))
+            box = Bounds(mins=np.array([x0, y0]), maxs=np.array([x1, y1]))
+            p = r.query(bounds=box, resolution=spacing or None)
+            if len(p) > most:
+                raise PaftaError(f"Bu alanda {len(p) / 1e6:.0f} milyon nokta var. Alanı küçült ya da nokta aralığını artır.")
+            shapely.prepare(shape)
+            p = p[shapely.contains_xy(shape, np.asarray(p.x), np.asarray(p.y))] if len(p) else p
+            if not len(p):
+                raise PaftaError("Çalışma alanında nokta yok.")
+            header = laspy.LasHeader(point_format=r.header.point_format, version=r.header.version)
+            header.scales, header.offsets = r.header.scales, r.header.offsets
+            header.global_encoding = r.header.global_encoding
+            for v in r.header.vlrs:
+                if v.user_id == "LASF_Projection":
+                    header.vlrs.append(v)
+            with laspy.open(str(part), mode="w", header=header, do_compress=out.suffix.lower() == ".laz") as dst:
+                dst.write_points(p)
+        os.replace(part, out)
+    except PaftaError:
+        raise
+    except MemoryError as exc:
+        raise PaftaError("Bu alan belleğe sığmadı. Alanı küçült ya da nokta aralığını artır.") from exc
+    except Exception as exc:
+        raise PaftaError(f"COPC olarak okunamadı. Dosya .copc.laz biçiminde olmalı.\n{exc}") from exc
+    finally:
+        part.unlink(missing_ok=True)

@@ -4,9 +4,12 @@ Windows için bağımsız, Türkçe masaüstü CBS uygulaması. ArcGIS Pro gerek
 
 Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarımı içermez.
 
-## Sürüm 0.24
+## Sürüm 0.25
 
 - **Veri:** `.gdb`, Shapefile, GeoPackage, GeoJSON, KML, DXF, GML, CSV, OpenStreetMap (.osm, .pbf), LiDAR (.las, .laz), deniz haritası (S-57 .000), DGN, BAG, DTED ve GeoTIFF açar. `.gdb`, Shapefile, GeoPackage, GeoJSON ve CSV, Excel, ODS, KML, GML, DXF, FlatGeobuf, GPX ve MapInfo olarak kaydeder.
+- **3B kent ve yapı modelleri:** CityGML, CityJSON, IFC, 3D Tiles (`tileset.json`) ve `.glb` açma; binaları CityJSON olarak yazma; konumu yazılmamış IFC modelini yerine oturtma.
+- **Büyük nokta bulutu:** bilgisayardaki ya da internetteki COPC dosyasından yalnızca çalışma alanını alma.
+- **Saha:** telefonla form doldurarak konumlu ve fotoğraflı kayıt toplama (aynı kablosuz ağda, uygulama kurmadan; bağlantı yokken kayıtlar telefonda bekler). Konumlu fotoğrafları haritaya koyma, bakış yönü, 360° görüntüleyici.
 - **Harita:** bir projede birden çok harita, gezinme, ölçek, koordinat dönüşümü, uzunluk ve alan ölçümü. Çizim arka planda yapılır; çok büyük görüntülerin yalnızca ekrandaki kısmı okunur.
 - **Sembol ve etiket:** kategori, dereceli renk ve boyut (doğal kırılma, eşit adet, eşit aralık, standart sapma), renk rampaları, tarama, çizgi ve nokta biçimleri, ifadeyle etiket, ölçeğe göre görünürlük.
 - **Özel gösterimler:** ısı haritası, pasta ve çubuk grafik, nokta yoğunluğu, iki değişkenli renk ve koşullara göre sembol (Katman > Görünüm).

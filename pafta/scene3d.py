@@ -476,7 +476,10 @@ class Scene:
             t.SetInputData(img)
             t.InterpolateOn()
             t.MipmapOn()
-            t.EdgeClampOn()
+            if m.uv.min(initial=0) < -.01 or m.uv.max(initial=1) > 1.01:
+                t.RepeatOn()
+            else:
+                t.EdgeClampOn()
             t.SetMaximumAnisotropicFiltering(8)
             actor.SetTexture(t)
         return actor

@@ -99,7 +99,7 @@ def test_files_and_layer(town, tmp_path):
     assert sum(r.startswith("f ") for r in rows) == sum(len(p[1]) for p in parts) and (tmp_path / "m_1.jpg").exists() and "EPSG:5254" in (tmp_path / "m.txt").read_text(encoding="utf-8")
     bad = tmp_path / "x.glb"
     bad.write_bytes(b"glTF" + b"\0" * 40)
-    with pytest.raises(PaftaError, match="konumu belli"):
+    with pytest.raises(PaftaError, match="desteklenmiyor"):
         core.open_vector(bad)
 
 

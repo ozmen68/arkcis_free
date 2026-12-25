@@ -81,3 +81,11 @@ def test_plain_files_are_left_alone(tmp_path):
     (tmp_path / "bozuk.gml").write_text("<CityModel xmlns='http://www.opengis.net/citygml/2.0'><a>")
     with pytest.raises(PaftaError):
         core.open_vector(tmp_path / "bozuk.gml")
+
+
+def test_tool_writes_buildings(tmp_path):
+    from pafta import tools
+    flat = Layer("bina", gpd.GeoDataFrame({"boy": [4.0, 7.0]}, geometry=[shapely.box(5e5, 44e5, 5e5 + 10, 44e5 + 8), shapely.box(5e5 + 20, 44e5, 5e5 + 30, 44e5 + 8)], crs=5254))
+    out = tools.execute("3d_city_write", {"layer": flat, "height": "boy", "file": str(tmp_path / "k")}, None)[0].gdf
+    assert (tmp_path / "k.city.json").exists() and out["kimlik"].nunique() == 2
+    assert sorted(shapely.get_coordinates(g, include_z=True)[:, 2].max() for g in out[out["yüzey"] == "Çatı"].geometry) == [4, 7]
