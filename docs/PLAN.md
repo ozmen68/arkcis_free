@@ -33,7 +33,7 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 18. 3B düzenleme ve model | Sahnede çizim ve düzenleme, gölge, güneş saati, animasyon ve video, drone'dan kaplamalı 3B model; araç bulma modeli | Hazır (0.18) |
 | 19. Analiz | Milyarlarca hücreye kadar büyük rasterler, yardımcı veriyle ve Bayes kriging, modellerde tekrar (döngü) ve koşul | Hazır (0.19) |
 | 20. Görüntü ve yapay zekâ | Uydu görüntüsü bulma ve bulutsuz birleştirme, kaydırmalı karşılaştırma, indeks zaman grafiği, tarla sınırı, çok bantlı drone, yazıyla nesne arama, nokta bulutunu yapay zekâyla sınıflama | Sürüyor (0.20) |
-| 21. Tayf ve zemin hareketi | Mineral ve bitki tayf kitaplığı; hazır InSAR sonuçlarını açma ve yorumlama | Sırada |
+| 21. Tayf ve zemin hareketi | Mineral ve bitki tayf kitaplığı; hazır InSAR sonuçlarını açma ve yorumlama | Sürüyor (0.21) |
 
 Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pro/latest/get-started/overview-of-extensions-in-arcgis-pro.html) alındı. Aşama sırası bizim kararımız: sonraki aşamalar öncekilerin üzerine kurulur.
 
@@ -62,9 +62,10 @@ Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pr
 - Çok bantlı drone işleme gerçek MicaSense RedEdge-P uçuşunda denendi. DJI dosyaları yalnızca üretilmiş örnekle sınandı, gerçek DJI uçuşu denenmedi. Isıl bant ve kalibrasyon paneli fotoğrafı kullanılmaz.
 - Atmosferik düzeltme karanlık nesne yöntemidir (DOS, COST). İstanbul'da resmî Sentinel-2 yüzey yansımasıyla korelasyon 0,92-0,97 çıktı; ama değerler görünür bantlarda yaklaşık 0,01-0,03, kısa dalga kızılötesinde 0,04 düşük kaldı. Kesin değer gereken işte Landsat L2SP ya da Sentinel-2 L2A ürünü kullanılmalı; program bunları da açar.
 - Yüzey sıcaklığı tek ısıl bantla ve havadaki nem hesaba katılmadan bulunur; gerçek sıcaklıktan birkaç derece düşük çıkabilir.
-- Radar: yalnızca Sentinel-1 GRD. Arazi düzeltmesi yükseklik verisi ister; radar gölgesi ayrıca işaretlenmez. Faz (InSAR) ve SLC yoktur. Su haritasında pist, geniş asfalt ve radar gölgesi su sanılabilir.
+- Radar: yalnızca Sentinel-1 GRD. Arazi düzeltmesi yükseklik verisi ister; radar gölgesi ayrıca işaretlenmez. SLC görüntülerinden InSAR hesabı yapılmaz; hazır InSAR ürünleri açılır. Su haritasında pist, geniş asfalt ve radar gölgesi su sanılabilir.
 - Değişim haritası mevsim ve ekin farkını da değişim sayar; iki tarihi yılın aynı döneminden seçmek gerekir.
-- Hiperspektral araçlar için hazır mineral ya da bitki tayf kitaplığı yoktur; örnekler görüntüden alınır.
+- Tayf kitaplığı her pikselde yalnızca en baskın malzemeyi yazar ve aday gösterir; arazi denetimi gerekir. Cuprite (Nevada) uçak görüntüsünde sahanın bilinen ana mineralleri alünit ve kaoliniti buldu, ama Çört, Nahkolit gibi az görülen adların doğruluğu denetlenmedi. Bitkiler tür düzeyinde ayrılamaz. Sentinel-2 ve Landsat'ın bantları yetmez.
+- Zemin hareketi: LiCSAR düzeni ve iki geçişi birleştirme yalnızca yapay veriyle, HyP3 ise 2019 Ridgecrest depreminin gerçek ürünüyle sınandı. Hava etkisi düzeltilmez (yalnızca eğik düzlem çıkarılabilir), kuzey-güney hareket görülmez, çok tarihli zaman serisi hesabı yoktur.
 - Rotada kavşaklardaki dönüş yasakları, canlı trafik, saat aralığı ve toplu taşıma hesaba katılmaz. Araç planı tek depoyla ve en fazla 400 siparişle çalışır.
 - Türkiye için hazır adres veritabanı yoktur; adres eşleme senin yer verinle, OpenStreetMap adresleriyle ya da çevrimiçi sunucuyla yapılır.
 - Modelde tekrar girdilerle, koşul adımlarla tanımlanır; “koşul sağlanana kadar yinele” türünde döngü ve model içinde model yoktur, bunlar Python betiğiyle yapılır.

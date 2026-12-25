@@ -14,7 +14,8 @@ from test_raster import X, Y, dem, values, vec
 from shapely.geometry import box
 
 
-@pytest.mark.parametrize("key", [k for k in imagetools.TOOLS if k not in ("infer", "land", "buildings", "trees", "cars", "outline", "reflectance", "heat", "s1", "sharpen", "sharpen_check", "trend", "clearest", "mosaic_clear", "series", "fields", "words")])
+@pytest.mark.parametrize("key", [k for k in imagetools.TOOLS if k not in ("infer", "land", "buildings", "trees", "cars", "outline", "reflectance", "heat", "s1", "sharpen", "sharpen_check", "trend", "clearest", "mosaic_clear", "series", "fields", "words",
+                                                                            "library_map", "library_match", "library_table", "insar_open", "insar_split", "insar_places", "insar_zones")])
 def test_every_image_tool_from_the_menu(win, tmp_path, monkeypatch, key):  # noqa: F811
     s, _ = scene(tmp_path)
     other, _ = scene(tmp_path, seed=5, name="s2")

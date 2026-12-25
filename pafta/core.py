@@ -569,6 +569,14 @@ def round_step(value):
     return float(max(k for k in (1, 2, 5) if k * ten <= value * (1 + 1e-9)) * ten)
 
 
+def _positive(text):
+    try:
+        v = float(text)
+    except (TypeError, ValueError):
+        return None
+    return v if np.isfinite(v) and v > 0 else None
+
+
 def open_raster(path) -> Layer:
     try:
         with rasterio.open(path):
@@ -586,6 +594,9 @@ def open_raster(path) -> Layer:
         layer.raster_stretch([next(i for i, n in enumerate(names, 1) if n.startswith(c)) for c in ("kırmızı", "yeşil", "mavi")])
     with rasterio.open(path) as src:
         layer.attribution = src.tags().get("KAYNAK", "")
+        middle = _positive(src.tags(1).get("PAFTA_SIFIR"))
+    if middle:                                       # artı ve eksi değerli veri: rengin ortası sıfır
+        layer.raster_ramp, layer.stretch = "Kırmızı-Mavi", ([1], [(-middle, middle)])
     layer.raster_stretch()  # her çizimde yeniden hesaplanmasın
     return layer
 

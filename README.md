@@ -4,7 +4,7 @@ Windows için bağımsız, Türkçe masaüstü CBS uygulaması. ArcGIS Pro gerek
 
 Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarımı içermez.
 
-## Sürüm 0.20
+## Sürüm 0.21
 
 - **Veri:** `.gdb`, Shapefile, GeoPackage, GeoJSON, KML, DXF, GML, CSV, OpenStreetMap (.osm, .pbf), LiDAR (.las, .laz), deniz haritası (S-57 .000), DGN, BAG, DTED ve GeoTIFF açar. `.gdb`, Shapefile, GeoPackage, GeoJSON ve CSV, Excel, ODS, KML, GML, DXF, FlatGeobuf, GPX ve MapInfo olarak kaydeder.
 - **Harita:** bir projede birden çok harita, gezinme, ölçek, koordinat dönüşümü, uzunluk ve alan ölçümü. Çizim arka planda yapılır; çok büyük görüntülerin yalnızca ekrandaki kısmı okunur.
@@ -26,7 +26,8 @@ Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarım
 - **Uydu arşivi:** Sentinel-2 görüntüsünü üyeliksiz arama, alandaki gerçek bulut oranına göre seçme ve yalnızca alanı indirme; birkaç günden bulutsuz görüntü; tarla başına indeks zaman grafiği.
 - **Kaydırmalı karşılaştırma:** iki katman arasında sürüklenen perde.
 - **Radar:** Sentinel-1 GRD kalibrasyonu, konumlandırma ve yükseklik verisiyle arazi düzeltmesi, benek süzgeçleri (Lee, geliştirilmiş Lee, Frost, gamma MAP, çok tarihli), dB, bileşim, su ve taşkın haritası.
-- **Hiperspektral:** tayf eşleştirme, hedef arama (ACE, MF), karışım çözme, MNF, sıra dışı piksel (RX), süreklilik giderme, tayf tablosu.
+- **Hiperspektral:** tayf eşleştirme, hedef arama (ACE, MF), karışım çözme, MNF, sıra dışı piksel (RX), süreklilik giderme, tayf tablosu. Tayf kitaplığı: 268 malzemenin (mineral, bitki, su ve kar, insan yapımı) 705 laboratuvar ve arazi tayfıyla örneksiz malzeme haritası ve örnek alanı tanıma ([USGS Spectral Library](https://pubs.usgs.gov/ds/2006/231/), Clark ve diğerleri).
+- **Zemin hareketi:** hazır InSAR ürünlerini (ASF HyP3, COMET LiCSAR) açma; santimetre olarak bakış yönünde ya da düşey hareket, girişim deseni, güvenilirlik; iki geçişten düşey ve doğu-batı hareket; bina, mahalle ya da hat başına özet; çöken ve yükselen bölgelerin sınırı.
 - **Değişim:** CVA, IR-MAD ve radar log oranı, ışınım eşitleme, zaman serisi eğilimi.
 - **Drone:** GPS konumlu drone fotoğraflarından nokta bulutu (.laz), yüzey modeli, ortofoto ve fotoğraf kaplamalı 3B model (.glb ve .obj) (Görüntü menüsünde). Çok bantlı kameralarda (MicaSense, DJI) yansıtım ortofotosu ve NDVI. İsteğe bağlı yer kontrol noktaları, kamera kalibrasyonu, fotoğraf başına hata tablosu.
 - **Ağ ve konum:** 14 araç ve haritaya tıklayarak rota çizen panel. Rota ve yol tarifi, en iyi durak sırası, hizmet alanı, en yakın tesis, maliyet matrisi, tesis yeri seçimi, araç rotaları, ağ denetimi; internetsiz ya da çevrimiçi adres eşleme; dengeli bölge tasarımı, Huff pazar payı, Thiessen alanları, alana göre özet.

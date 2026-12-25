@@ -2147,6 +2147,8 @@ def self_test():
             assert len(imagery.classify(image, tmp / f"s{n}.tif", spots, "s", method).raster_classes) == 2
         imagery.cluster(image, tmp / "k.tif", 2)
         assert len(imagery.segment(image, 40))
+        from . import spectrallib
+        assert len(spectrallib.names()) > 200      # tayf kitaplığı pakette
         imagery.georeference(image, tmp / "g.tif", [[0, 0], [20, 0], [0, 20], [20, 20]], [[0, 20], [20, 21], [0, 0], [20, 0]], win.crs,
                              "ince levha (esnek)")
         for name, more in (("route", {"stops": "pts", "mode": "return"}), ("service", {"places": "pts", "breaks": "1; 2"}),

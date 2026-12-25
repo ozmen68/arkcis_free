@@ -5,7 +5,7 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 
-from . import buildings, catalog, changes, classtools, core, deep, fields, imagery, sar, satellite, spectra, wordfind, zoo
+from . import buildings, catalog, changes, classtools, core, deep, fields, imagery, insar, sar, satellite, spectra, spectrallib, wordfind, zoo
 
 R = ("r", "Görüntü", "raster", None)
 
@@ -24,6 +24,12 @@ def _by_class(gdf, name):
 
 def _with_table(result, name):
     return result[0], core.Layer(name, result[1])
+
+
+def _moving(v):
+    out = core.Layer(v["r"].name + " - hareketli bölgeler", insar.zones(v["r"], v["limit"], v["least"]))
+    out.cat_field, out.cats, out.opacity = "tür", [["çökme ya da uzaklaşma", "#a50026"], ["yükselme ya da yaklaşma", "#313695"]], 0.6
+    return out
 
 
 def _object_check(v):
@@ -208,6 +214,35 @@ TOOLS = {
     "spectral_seek": ("Hiperspektral", "Hedef malzeme ara", "Örneği verilen malzemenin her pikselde ne kadar bulunduğunu hesaplar; her sınıf bir bant olur, 1'e yakın değer güçlü eşleşmedir.",
                       [R, ("v", "Hedef örnekleri", "vector", None), ("field", "Ad alanı", "field", None), ("method", "Yöntem", "choice", _choices(spectra.SEEK))],
                       lambda v, p: spectra.seek(v["r"], p, v["v"], v["field"], v["method"]), "hedef", None),
+    "library_map": ("Hiperspektral", "Tayf kitaplığıyla malzeme haritası", "Örnek gerekmez. Her pikselin ışık soğurma çukurlarını USGS kitaplığındaki mineral, bitki ve insan yapımı örneklerle karşılaştırır. "
+                    "Dalga boyu bilgisi olan, atmosferi düzeltilmiş (yansıtma) görüntü ister. Bir pikselde yalnızca en baskın malzeme yazılır; sonuç adaydır, arazide doğrulanmalıdır.",
+                    [R, ("group", "Aranan", "choice", _choices(spectrallib.GROUPS)), ("only", "Yalnızca bunlar (virgülle, boş: hepsi)", "text", ""),
+                     ("span", "Dalga boyu", "choice", _choices(spectrallib.RANGES)), ("least", "En az uyum (%)", "number", 90.0)],
+                    lambda v, p: _with_table(spectrallib.identify(v["r"], p, v["group"], v["only"], v["span"], v["least"], _say), v["r"].name + " - malzemeler"), "malzeme", None),
+    "library_match": ("Hiperspektral", "Örnek alanı kitaplıkta tanı", "Çizdiğin alanların ortalama tayfına kitaplıkta en çok benzeyen malzemeleri uyum sırasıyla listeler.",
+                      [R, ("v", "Örnek alanlar", "vector", None), ("field", "Ad alanı", "field", None), ("group", "Aranan", "choice", _choices(spectrallib.GROUPS)),
+                       ("span", "Dalga boyu", "choice", _choices(spectrallib.RANGES))],
+                      lambda v, p: core.Layer(v["v"].name + " - kitaplık eşleşmesi", spectrallib.candidates(v["r"], v["v"], v["field"], v["group"], v["span"])), None, None),
+    "library_table": ("Hiperspektral", "Kitaplık tayflarını tabloya al", "Seçtiğin malzemelerin tayflarını tablo olarak açar; grafik penceresinde çizebilirsin.",
+                      [("only", "Malzemeler (virgülle)", "text", "Kaolinit, Alünit, Kalsit")],
+                      lambda v, p: core.Layer("Kitaplık tayfları", spectrallib.table(v["only"])), None, None),
+    "insar_open": ("Zemin hareketi", "InSAR ürününü aç", "Hazır InSAR sonucundan zemin hareketini santimetre olarak çıkarır (ASF HyP3 ya da COMET LiCSAR; zip'i ya da içindeki bir .tif'i seç). "
+                   "Artı değer uyduya yaklaşma ya da yükselme, eksi değer uzaklaşma ya da çökmedir. Düşey seçenek, hareketin tümünün düşey olduğunu varsayar. Hava etkisi birkaç santimetrelik yanlış hareket gösterebilir.",
+                   [("file", "Ürün", "open", "InSAR ürünü (*.zip *.tif)"), ("value", "Sonuç", "choice", _choices(insar.VALUES)), ("least", "En az güvenilirlik (koherans, 0-1)", "number", .3),
+                    ("still", "Hareketsiz yer (sıfır noktası)", "vector", "Ürünün kendi noktası"), ("flat", "Görüntü boyunca giden eğikliği çıkar", "check", False)],
+                   lambda v, p: insar.open_product(v["file"].strip().strip('"'), p, v["value"], v["least"], v["still"], v["flat"]), "hareket", None),
+    "insar_split": ("Zemin hareketi", "Düşey ve doğu-batı hareketi ayır", "Aynı yerin yükselen ve alçalan geçiş ürünlerini birleştirir: 1. bant düşey, 2. bant doğu-batı hareket (cm). "
+                    "Kuzey-güney hareket uydudan neredeyse görülmez ve sıfır sayılır. İki ürünün tarihleri birbirine yakın olmalı.",
+                    [("up", "Birinci ürün", "open", "InSAR ürünü (*.zip *.tif)"), ("down", "İkinci ürün (öteki geçiş yönü)", "open", "InSAR ürünü (*.zip *.tif)"),
+                     ("least", "En az güvenilirlik (koherans, 0-1)", "number", .3), ("still", "Hareketsiz yer (sıfır noktası)", "vector", "Ürünlerin kendi noktası")],
+                    lambda v, p: insar.split(v["up"].strip().strip('"'), v["down"].strip().strip('"'), p, v["least"], v["still"]), "dusey_dogu", None),
+    "insar_places": ("Zemin hareketi", "Yerlere göre hareket özeti", "Bina, mahalle, yol ya da nokta başına ortalama, en az ve en çok hareketi (cm) ve güvenilir piksel oranını yazar. Tarihleri biliniyorsa yıllık hızı da ekler; "
+                     "tek çiftten gelen yıllık hız kaba bir tahmindir.",
+                     [("r", "Hareket rasteri", "raster", None), ("v", "Yerler", "vector", None), ("field", "Ad alanı", "field", "Sıra numarası"), ("wide", "Çevresindeki pay (m, 0: yok)", "number", 0.0)],
+                     lambda v, p: core.Layer(v["v"].name + " - zemin hareketi", insar.places(v["r"], v["v"], v["field"], v["wide"])), None, None),
+    "insar_zones": ("Zemin hareketi", "Hareketli bölgeleri çiz", "Hareketi eşiği aşan yerleri alan olarak çizer; çökenler ve yükselenler ayrı yazılır.",
+                    [("r", "Hareket rasteri", "raster", None), ("limit", "Eşik (cm)", "number", 3.0), ("least", "En küçük alan (m²)", "number", 10000.0)],
+                    lambda v, p: _moving(v), None, None),
     "unmix": ("Hiperspektral", "Karışık pikselleri çöz", "Her pikselde malzemelerin payını (0-1) bulur. Örnek seçilmezse saf malzemeler görüntüden çıkarılır; tayfları tablo olarak eklenir.",
               [R, ("v", "Malzeme örnekleri", "vector", "Görüntüden bul"), ("field", "Ad alanı", "field", "Seçilmedi"), ("count", "Malzeme sayısı (örnek yoksa)", "number", 4.0)],
               lambda v, p: _unmix(v, p), "paylar", None),
