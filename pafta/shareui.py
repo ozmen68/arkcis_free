@@ -142,7 +142,7 @@ class Sharing:
     # --- dönüştürme
     def batch(self):
         h = self.host
-        pats = " ".join(f"*{e}" for e in sorted(core.VECTOR_EXT - {".gdb"}))
+        pats = " ".join(f"*{e}" for e in sorted(core.VECTOR_EXT - {".gdb", ".glb"}))
         files = QFileDialog.getOpenFileNames(h, "Dönüştürülecek dosyalar", "", f"Vektör veri ({pats})")[0]
         if not files:
             return None

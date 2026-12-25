@@ -11,7 +11,7 @@ from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QImage, QPainter
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QListWidget, QMainWindow,
                                QPushButton, QScrollArea, QSlider, QSplitter, QToolBar, QVBoxLayout, QWidget)
 
-from . import cloud, core, flight, scene3d, surface, tools
+from . import cloud, core, flight, meshmodel, scene3d, surface, tools
 from .core import PaftaError
 from .sceneedit import MODES, Editor, describe
 from .widgets import CheckList
@@ -233,7 +233,7 @@ class SceneWindow(QMainWindow):
                 continue
             mode, field = QComboBox(), QComboBox()
             for text, key in scene3d.MODES.items():
-                if key not in (("solid", "off") if cloud.is_cloud(l) else ("drape", "extrude", "solid", "off") if l.geometry_name() == "Alan" else
+                if key not in (("solid", "off") if cloud.is_cloud(l) or meshmodel.is_model(l) else ("drape", "extrude", "solid", "off") if l.geometry_name() == "Alan" else
                                ("drape", "solid", "off")):
                     continue
                 mode.addItem(text, key)

@@ -24,6 +24,8 @@ class DroneDialog(QDialog):
         self.quality.setCurrentIndex(1)
         self.dsm, self.ortho = (QDoubleSpinBox(decimals=3, maximum=100, suffix=" m", specialValueText="Kendiliğinden") for _ in range(2))
         self.cloud = QCheckBox("Nokta bulutunu da kaydet (.laz)", checked=True)
+        self.solid = QCheckBox("Fotoğraf kaplamalı 3B model de üret (.glb ve .obj)")
+        self.solid.setToolTip("3B sahnede açılır; Blender gibi programlar da okur. İşlem birkaç dakika uzar.")
         form = QFormLayout()
         form.addRow("Fotoğraflar", self._row(self.info, ("Dosya seç…", self.pick), ("Klasör seç…", self.pick_folder)))
         form.addRow("Sonuç klasörü", self._row(self.out, ("Seç…", self.pick_out)))
@@ -33,6 +35,7 @@ class DroneDialog(QDialog):
         form.addRow("Yüzey modeli hücresi", self.dsm)
         form.addRow("Ortofoto hücresi", self.ortho)
         form.addRow("", self.cloud)
+        form.addRow("", self.solid)
         note = QLabel("Fotoğrafların içinde GPS konumu olmalı ve komşu fotoğraflar en az %60 bindirmeli. Kontrol noktası dosyasında her satır "
                       "“X Y Z piksel_x piksel_y fotoğraf nokta_adı” biçimindedir; ilk satıra EPSG:5254 gibi bir sistem yazılabilir. "
                       "Kontrol noktası verilmezse konum, drone'un GPS'i kadar doğrudur; kotlar metrelerce kayabilir.", wordWrap=True)
@@ -93,7 +96,7 @@ class DroneDialog(QDialog):
             except PaftaError as exc:
                 return self.host.error(str(exc))
         run(self.host, self.files, self.out.text().strip(), crs=crs, quality=self.quality.currentText(), dsm_cell=self.dsm.value(), ortho_cell=self.ortho.value(),
-            control=self.control.text().strip() or None, cloud=self.cloud.isChecked())
+            control=self.control.text().strip() or None, cloud=self.cloud.isChecked(), model3d=self.solid.isChecked())
         return self.accept()
 
 

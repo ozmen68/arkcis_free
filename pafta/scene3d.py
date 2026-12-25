@@ -24,7 +24,7 @@ from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkImageData, vtkPolyDat
 from vtkmodules.vtkRenderingCore import (vtkActor, vtkLight, vtkPolyDataMapper, vtkRenderer, vtkRenderWindow, vtkTexture,
                                          vtkWindowToImageFilter, vtkWorldPointPicker)
 
-from . import cloud, core, render
+from . import cloud, core, meshmodel, render
 from .core import PaftaError
 
 HEIGHTS = ("yükseklik", "yukseklik", "height", "bina_yuks", "bina_yüks", "h", "building:levels", "kat", "kat_sayısı", "kat_sayisi", "kat_adedi")
@@ -44,6 +44,7 @@ class Mesh:
     colors: np.ndarray = None       # köşe başına uint8 RGB
     uv: np.ndarray = None
     normals: np.ndarray = None
+    texture: np.ndarray = None      # kaplama fotoğrafı; kendi ışığını taşır
     size: float = 3.0
     opacity: float = 1.0
     owner: object = None            # katmanın kimliği: düzenlemeden sonra yalnızca onun yüzleri yenilenir
@@ -104,7 +105,7 @@ def default_mode(layer):
     """(gösterim, yükseklik alanı)"""
     if layer.raster or layer.kind != "vector":
         return "drape", None
-    if cloud.is_cloud(layer):
+    if cloud.is_cloud(layer) or meshmodel.is_model(layer):
         return "solid", None
     g = layer.gdf
     found = next((f for n in HEIGHTS for f in layer.fields if str(f).lower() == n and core.is_number(g[f])), None)
@@ -252,6 +253,8 @@ def layer_meshes(model, layer, mode, value):
     """Bir katmanın sahnedeki yüzleri, çizgileri ve noktaları."""
     if cloud.is_cloud(layer):
         found = [_cloud(layer, model.crs, model.extent)]
+    elif meshmodel.is_model(layer):
+        found = meshmodel.meshes(model, layer)
     else:
         g = layer.gdf
         geo = (g.geometry.to_crs(model.crs) if g.crs is not None else g.geometry).values
@@ -434,6 +437,7 @@ class Scene:
             self.renderer.AddActor(a)
 
     def _actor(self, m, texture=None):
+        texture = m.texture if texture is None else texture
         data, pts = vtkPolyData(), vtkPoints()
         pts.SetData(numpy_to_vtk((m.points - self.model.origin).astype("float32"), deep=1))
         data.SetPoints(pts)
@@ -460,6 +464,8 @@ class Scene:
             look.LightingOff()
         elif m.normals is None:
             look.SetInterpolationToFlat()
+        if m.texture is not None:
+            look.LightingOff()
         if texture is not None:
             data.GetPointData().SetTCoords(numpy_to_vtk(m.uv.astype("float32"), deep=1))
             img = vtkImageData()
@@ -471,6 +477,7 @@ class Scene:
             t.InterpolateOn()
             t.MipmapOn()
             t.EdgeClampOn()
+            t.SetMaximumAnisotropicFiltering(8)
             actor.SetTexture(t)
         return actor
 

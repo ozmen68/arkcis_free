@@ -25,7 +25,7 @@ from scipy import linalg, sparse
 from scipy.spatial import cKDTree
 
 from . import raster
-from .core import Layer, PaftaError, open_raster
+from .core import Layer, PaftaError, open_raster, open_vector
 
 EXT = {".jpg", ".jpeg", ".tif", ".tiff", ".png"}
 QUALITY = {"Hızlı önizleme": (1200, 700), "Normal": (2000, 1300), "Yüksek": (3200, 2200)}     # (eşleştirme, yoğun) uzun kenar
@@ -882,12 +882,12 @@ class Survey:
         return pd.DataFrame([(a, float(b)) for a, b in rows], columns=["ölçü", "değer"])
 
 
-def process(paths, folder, crs=None, quality="Normal", dsm_cell=0.0, ortho_cell=0.0, control=None, cloud=True, report=lambda text: None):
+def process(paths, folder, crs=None, quality="Normal", dsm_cell=0.0, ortho_cell=0.0, control=None, cloud=True, model3d=False, report=lambda text: None):
     """Bütün adımlar. Döner: katmanlar (üstteki önce değil; ortofoto, yüzey modeli, fotoğraflar, rapor)."""
     folder = Path(folder)
     if not folder.is_dir():
         raise PaftaError(f"Klasör yok: {folder}")
-    taken = [n for n in ("ortofoto.tif", "yuzey_modeli.tif", "nokta_bulutu.laz") if (folder / n).exists()]
+    taken = [n for n in ("ortofoto.tif", "yuzey_modeli.tif", "nokta_bulutu.laz", "model.glb", "model.obj") if (folder / n).exists()]
     if taken:
         raise PaftaError(f"Klasörde {', '.join(taken)} zaten var. Boş bir klasör seç.")
     s = Survey(paths, crs, quality, report, control).align()
@@ -899,6 +899,15 @@ def process(paths, folder, crs=None, quality="Normal", dsm_cell=0.0, ortho_cell=
     cams.visible, cams.size = False, 5.0
     table = Layer("Drone raporu", gpd.GeoDataFrame(note, geometry=[None] * len(note)))
     out = [ortho, dsm, cams, table]
+    if model3d:
+        from . import meshmodel
+        parts = meshmodel.build(s, report=report)
+        report("3B model kaydediliyor")
+        meshmodel.write_glb(folder / "model.glb", parts, s.crs, s.origin)
+        meshmodel.write_obj(folder / "model.obj", parts, s.crs, s.origin)
+        solid = open_vector(folder / "model.glb")
+        solid.name = "3B model"
+        out.append(solid)
     if s.controls is not None:
         g = gpd.GeoDataFrame(s.controls.round(3), geometry=shapely.points(s.control_xyz[:, :2] + s.origin[:2]), crs=s.crs)
         out.append(Layer("Kontrol noktaları", g))

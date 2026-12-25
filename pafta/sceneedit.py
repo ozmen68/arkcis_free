@@ -4,7 +4,7 @@ import shapely
 from pyproj import CRS, Transformer
 from PySide6.QtCore import QObject, Qt
 
-from . import cloud, core, edit, scene3d
+from . import cloud, core, edit, meshmodel, scene3d
 
 FIELD = "yükseklik"
 MODES = [("gez", "Gez", "Sol tuş döndürür, sağ tuş kaydırır, tekerlek yakınlaştırır. Tıklanan yerin koordinatı görünür."),
@@ -26,7 +26,7 @@ class Editor(QObject):
 
     # --- katmanlar
     def rows(self):
-        return [(l, m.currentData(), f.currentData()) for l, m, f in self.win.rows if l in self.host.layers and m.currentData() in ("extrude", "solid") and not cloud.is_cloud(l)]
+        return [(l, m.currentData(), f.currentData()) for l, m, f in self.win.rows if l in self.host.layers and m.currentData() in ("extrude", "solid") and not cloud.is_cloud(l) and not meshmodel.is_model(l)]
 
     def row(self, layer):
         return next((r for r in self.rows() if r[0] is layer), None)

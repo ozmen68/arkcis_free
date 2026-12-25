@@ -23,7 +23,7 @@ PALETTE = ["#2a78b5", "#e07b39", "#3f9b62", "#b5485d", "#7a62b3", "#b59a2a",
            "#2f9c9c", "#8c5a3c", "#d060a0", "#5b6b7a", "#7fae2e", "#4650a8"]
 RASTER_EXT = {".tif", ".tiff", ".img", ".jp2", ".vrt", ".asc", ".dem", ".hgt", ".png", ".jpg", ".jpeg", ".bag", ".dt0", ".dt1", ".dt2"}
 CLOUD_EXT = {".las", ".laz"}
-VECTOR_EXT = {".shp", ".gpkg", ".geojson", ".json", ".kml", ".dxf", ".gml", ".fgb", ".csv", ".gdb", ".osm", ".pbf", ".las", ".laz",
+VECTOR_EXT = {".shp", ".gpkg", ".geojson", ".json", ".kml", ".dxf", ".gml", ".fgb", ".csv", ".gdb", ".osm", ".pbf", ".las", ".laz", ".glb",
               ".xlsx", ".ods", ".gpx", ".tab", ".mif", ".000", ".dgn"}
 # Deniz haritalarında (S-57) her iskandil ayrı nokta olsun, derinliği alana yazılsın
 pyogrio.set_gdal_config_options({"OGR_S57_OPTIONS": "SPLIT_MULTIPOINT=ON,ADD_SOUNDG_DEPTH=ON,RETURN_PRIMITIVES=OFF"})
@@ -384,6 +384,8 @@ def to_float(text):
 def list_sublayers(path):
     if Path(path).suffix.lower() in CLOUD_EXT:
         return [(Path(path).stem, "Point")]
+    if Path(path).suffix.lower() == ".glb":
+        return [(Path(path).stem, "Polygon")]
     try:
         found = [(str(n), t) for n, t in pyogrio.list_layers(path)]
         if Path(path).suffix.lower() in osm.EXT:
@@ -437,6 +439,9 @@ def open_vector(path, sublayer=None) -> Layer:
         elif Path(path).suffix.lower() in CLOUD_EXT:
             from . import cloud
             layer, sublayer = cloud.open_cloud(path), None
+        elif Path(path).suffix.lower() == ".glb":
+            from . import meshmodel
+            layer, sublayer = meshmodel.open_model(path), None
         else:
             layer = layer_from_source(path, name, **opts)
     except Exception as exc:
