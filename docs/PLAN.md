@@ -39,6 +39,7 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 24. Arazi, su ve afet | Su baskını ve su düzeyi çubuğu, dere taşkını, yer şekilleri, arazi indeksleri, sırt ve alt havzalar, RUSLE toprak kaybı, heyelan duyarlılığı, yükseklik modelini ve nokta bulutunu elle düzeltme | Hazır (0.24) |
 | 25. 3B kent ve saha | CityGML, CityJSON, IFC, 3D Tiles ve glTF açma, CityJSON yazma, internetten COPC okuma, telefonla veri toplama, konumlu ve 360° fotoğraflar | Hazır (0.25) |
 | 26. Bina değişimi | Hazır bina modeliyle iki tarihli görüntüde yeni yapılan, yok olan, değişen ve denetlenmesi gereken binalar | Hazır (0.26) |
+| 27. Kullanım kılavuzu | Türkçe adım adım anlatımlar, internetsiz "nasıl yapılır" araması, her araç için açıklama sayfası, PDF | Sürüyor (0.27) |
 
 Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pro/latest/get-started/overview-of-extensions-in-arcgis-pro.html) alındı. Aşama sırası bizim kararımız: sonraki aşamalar öncekilerin üzerine kurulur.
 
@@ -109,3 +110,4 @@ Bunlar yalnızca yazılımla karşılanamaz; açık bir karşılık seçilecek:
 - Kent ve yapı modelleri 3B sahnede görünür ama kaplama resimleri (CityGML) okunmaz; kaynağına geri yazılmaz. IFC'de yalnızca gövde, kat, malzeme ve hacim alınır.
 - 3D Tiles yalnızca bilgisayardaki dosyadan açılır; nokta bulutu, çoğaltılmış nesne (i3dm) ve örtük (implicit) karolar atlanır, KTX2 ve meshopt sıkıştırması okunmaz.
 - Telefonla toplamada sayfa sahadayken açık kalmalı; bağlantı yokken yeniden açılmaz. Telefon sertifika uyarısı verir. Yalnızca nokta toplanır; gerçek bir telefonla henüz denenmedi.
+- Kılavuz araması sözleri ve eş anlamlılarını karşılaştırır, cümleyi anlamaz; alışılmadık bir anlatımda doğru konu ilk sırada çıkmayabilir. Anlatımlarda ekran görüntüsü yoktur.

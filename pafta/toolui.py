@@ -22,7 +22,7 @@ class ToolForm(FormDialog):
     """Bir aracın parametre formu. Katman değişince alan listeleri ve hücre boyutu yenilenir."""
 
     def __init__(self, parent, tool, layers, current=None, folder=None, preset=None, skip=None):
-        self.tool, self.skip = tool, skip
+        self.tool, self.skip, self.topic = tool, skip, f"arac-{tool.id}"
         preset = dict(preset or {})
         fields, note, used = [], tool.note, []
         rasters = [l for l in layers if tools.fits(l, "raster")]

@@ -5,7 +5,7 @@ import pandas as pd
 import shapely
 from pyproj import Geod, Transformer
 from PySide6.QtCore import QAbstractTableModel, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, QRectF, QRunnable, QObject, QSize, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QPainterPath, QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QPainterPath, QColor, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QPolygonF, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QSpinBox, QStyledItemDelegate, QTableView, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
@@ -839,6 +839,10 @@ class SaveBox(QWidget):
 class FormDialog(QDialog):
     """Alan tanımlarından form kurar: (anahtar, etiket, tür, seçenekler/varsayılan)."""
 
+    helper = None       # ana pencere verir: helper(form) kılavuzda formun konusunu açar
+    beside = None       # açık bir kılavuz penceresi var mı
+    topic = None        # araç formunda aracın kılavuz sayfası
+
     def __init__(self, parent, title, fields, note="", ok="Çalıştır"):
         super().__init__(parent)
         self.setWindowTitle(title)
@@ -883,7 +887,19 @@ class FormDialog(QDialog):
         buttons.button(QDialogButtonBox.Cancel).setText("Vazgeç")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
+        if FormDialog.helper:
+            buttons.addButton(QDialogButtonBox.Help).setText("Nasıl yapılır?")
+            buttons.helpRequested.connect(self.help)
+            QShortcut(QKeySequence("F1"), self, activated=self.help)
         box.addWidget(buttons)
+
+    def help(self):
+        FormDialog.helper(self)
+
+    def exec(self):
+        if FormDialog.beside and FormDialog.beside():      # kılavuz açıkken yalnızca ana pencere kilitlenir; adımlar okunabilir
+            self.setWindowModality(Qt.WindowModal)
+        return super().exec()
 
     def values(self):
         out = {}

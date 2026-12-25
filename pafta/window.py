@@ -30,7 +30,7 @@ from .georefui import GeorefWindow
 from .layoutui import LayoutWindow
 from .modelui import ModelWindow
 from . import catalog, climate, cogo, demedit, diagrams, flood, geocode, pdfmap, places, recovery, sketch, survey, tilepack
-from . import deepui, droneui, engine, zoo, zooui
+from . import deepui, droneui, engine, guideui, zoo, zooui
 from .shareui import FlowPanel, Sharing
 from .timeui import TimeBar, suggest
 from .waterui import WaterBar
@@ -97,6 +97,8 @@ class MainWindow(QMainWindow):
         if "PAFTA_GPU" not in os.environ:
             engine.wanted = self.settings.value("ekran_karti", "1") != "0"
         self.plugin_folder, self.plugin_state = plugin_folder(), {}
+        self.guide = None
+        FormDialog.helper, FormDialog.beside = self._form_help, self.guide_visible
         self.marks, self.changes, self.autosave, self.recovered = [], 0, None, None      # yer imleri, değişiklik sayacı, otomatik kayıt
         self.target = None  # köşeleri düzenlenen (katman, satır)
         self.snap_on = True
@@ -377,6 +379,9 @@ class MainWindow(QMainWindow):
         act(m, "Veri kalitesi…", s.check, "Ctrl+Shift+K")
         act(m, "İş akışı", self.show_flow, "Ctrl+Shift+W")
         m = self.menuBar().addMenu("Yardım")
+        guide = act(m, "Kullanım kılavuzu", self.open_guide, "F1")
+        act(m, "Klavye kısayolları", lambda: self.open_guide("Klavye kısayolları"))
+        m.addSeparator()
         act(m, "Pafta hakkında", lambda: QMessageBox.about(self, "Pafta", (
             f"Pafta {__version__}\nBağımsız masaüstü CBS uygulaması.\n\n"
             "Açık kaynak bileşenler: Qt (PySide6), GDAL, PROJ, GEOS, GeoPandas.")))
@@ -420,6 +425,9 @@ class MainWindow(QMainWindow):
                                "Koordinat ya da kayıt değilse yazdığın metin OpenStreetMap'in yer arama sunucusuna gönderilir.")
         self.search.returnPressed.connect(self.find_place)
         bar.addWidget(self.search)
+        guide.setIconText("?")
+        guide.setToolTip("Nasıl yapılır? Kullanım kılavuzu (F1)")
+        bar.addAction(guide)
 
         self.addToolBarBreak()
         bar = self.addToolBar("Düzenleme")
@@ -455,6 +463,64 @@ class MainWindow(QMainWindow):
         self.command.setToolTip("Çizerken köşeyi sayıyla gir ve Enter'a bas.\n" + cogo.HELP)
         self.command.returnPressed.connect(self.draw_command)
         bar.addWidget(self.command)
+
+    # --- kılavuz
+    def open_guide(self, title=None):
+        """Kılavuzu açar; başlık verilirse o konuyu gösterir."""
+        if self.guide is None or self.guide.guide is not guideui.book():
+            if self.guide is not None:
+                self.guide.close()
+            self.guide = guideui.GuideWindow(None, self.run_command, self.press_button)
+            self.guide.setStyleSheet(STYLE)
+        self.guide.show()
+        self.guide.raise_()
+        self.guide.activateWindow()
+        if title:
+            self.guide.show_page(self.guide.guide.by_title[title].id)
+        else:
+            self.guide.box.setFocus()
+
+    def _form_help(self, form):
+        """Açık formun sayfası. Form Pafta'yı kilitlediği için kılavuz formun üstünde ayrıca açılır."""
+        if self.guide_visible():
+            win = self.guide
+        else:
+            win = guideui.GuideWindow(form)
+            win.setAttribute(Qt.WA_DeleteOnClose)
+        win.show_page(form.topic) if form.topic in win.guide.pages else win.ask(form.windowTitle())
+        win.show()
+        win.raise_()
+
+    def guide_visible(self):
+        return self.guide is not None and self.guide.isVisible()
+
+    def commands(self):
+        """Menüdeki komutlar: {"Dosya > Veri aç": QAction}."""
+        out = {}
+
+        def walk(menu, path):
+            for a in menu.actions():
+                name = a.text().replace("&&", "&").rstrip("…")
+                if a.menu():
+                    walk(a.menu(), [*path, name])
+                elif name:
+                    out[" > ".join([*path, name])] = a
+        for a in self.menuBar().actions():
+            walk(a.menu(), [a.text()])
+        return out
+
+    def run_command(self, what, tool=False):
+        """Kılavuzdaki bağlantı: menü komutunu ya da aracı açar."""
+        self.raise_()
+        self.activateWindow()
+        if tool:
+            return self.run_tool(what)
+        self.commands()[what].trigger()
+
+    def press_button(self, name):
+        self.raise_()
+        self.activateWindow()
+        next(a for bar in self.findChildren(QToolBar) for a in bar.actions() if a.iconText() == name).trigger()
 
     # --- düzenleme
     def draw_command(self):
@@ -2487,6 +2553,8 @@ class MainWindow(QMainWindow):
                 self.autosave.close()
             self.canvas.stop()
             self.share.stop()
+            if self.guide is not None:
+                self.guide.close()
             e.accept()
         else:
             e.ignore()
@@ -2532,6 +2600,11 @@ def self_test():
                            crs="EPSG:5254", transform=rasterio.transform.from_origin(5e5 - 50, 44e5 + 150, 10, 10)) as dst:
             dst.write(np.ones((20, 20), "float32"), 1)
         win = MainWindow()
+        win.open_guide("Tampon bölge oluşturma")
+        assert win.guide.guide.search("binaların çevresine tampon")[0][0].title == "Tampon bölge oluşturma"
+        guideui.save_pdf(win.guide.guide, tmp / "k.pdf")
+        assert (tmp / "k.pdf").stat().st_size > 100_000
+        win.guide.close()
         win.add_layers([core.open_raster(tmp / "t.tif"), layer])
         assert win.write_map(str(tmp / "t.pdf"), title="Deneme") == []
         assert (tmp / "t.pdf").stat().st_size > 5000
