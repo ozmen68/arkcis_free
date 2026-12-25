@@ -130,9 +130,11 @@ def test_help_beside_an_open_form(win, already):
 
 
 def test_pdf(tmp_path):
-    from pypdf import PdfReader
+    import numpy as np
+    import pypdfium2
     guideui.save_pdf(book, tmp_path / "k.pdf")
-    pages = PdfReader(tmp_path / "k.pdf").pages
-    assert 30 < len(pages) < 200
-    whole = " ".join(" ".join(p.extract_text() for p in pages).split())
-    assert "Kazı ve dolgu hacmi hesaplama" in whole
+    pdf = pypdfium2.PdfDocument(tmp_path / "k.pdf")
+    assert 30 < len(pdf) < 200
+    dark = [(np.asarray(pdf[i].render(scale=1).to_pil().convert("L")) < 128).mean() for i in range(10)]    # metin bazı bilgisayarlarda çizim olarak yazılır
+    assert min(dark) > .001 and max(dark) > .01, dark
+    pdf.close()

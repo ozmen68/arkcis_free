@@ -46,6 +46,13 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt pytest pyinstaller
       - run: python -m pytest -q
+      - name: Kılavuzu PDF yap
+        run: python -c "from PySide6.QtWidgets import QApplication; a = QApplication([]); from pafta import guideui; guideui.save_pdf(guideui.book(), 'Pafta-kilavuz.pdf')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pafta-kilavuz
+          path: Pafta-kilavuz.pdf
+          retention-days: 30
       - name: Paketi oluştur
         run: >
           pyinstaller --noconfirm --windowed --name Pafta
