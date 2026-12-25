@@ -9,7 +9,7 @@ from pathlib import Path
 
 import rasterio
 
-from . import core
+from . import core, diagrams
 from .core import PaftaError
 
 EXT, STYLE_EXT = ".paftapaket", ".paftakatman"
@@ -142,5 +142,10 @@ def load_style(layer, path):
                 skipped.append(body.pop(key))
         if body.get("grad") and body["grad"].get("field") not in layer.gdf:
             skipped.append(body.pop("grad")["field"])
+        if body.get("symbol"):
+            try:
+                diagrams.check(layer, dict(body["symbol"]))
+            except (PaftaError, KeyError, TypeError):
+                skipped.append(diagrams.TITLES.get(body.pop("symbol").get("kind"), "özel gösterim"))
     core._apply_style(layer, body)
     return list(dict.fromkeys(skipped))

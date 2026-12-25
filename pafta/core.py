@@ -64,7 +64,7 @@ class Layer:
     _next = 0
     STYLE = ("name", "color", "width", "size", "opacity", "visible", "label_field", "cat_field", "cats", "grad",
              "fill", "pattern", "line_style", "marker", "label_expr", "label_size", "label_color",
-             "min_scale", "max_scale", "raster_ramp", "raster_reverse", "attribution", "stretch", "raster_classes", "time_field", "filter")
+             "min_scale", "max_scale", "raster_ramp", "raster_reverse", "attribution", "stretch", "raster_classes", "time_field", "filter", "symbol")
 
     def __init__(self, name, gdf=None, path=None, sublayer=None, raster=None, geom_type=None,
                  online=False, attribution=""):
@@ -94,6 +94,7 @@ class Layer:
         self.geom_type = geom_type  # boş katmanda da türü bilmek için: Point, LineString, Polygon
         self.filter = ""            # katman süzgeci: yalnızca koşula uyan kayıtlar görünür ve işlenir
         self._passed = None
+        self.symbol, self._drawn = None, {}      # diagrams.py: ısı haritası, pasta, kural ve benzerleri; hesabı çizim kopyalarıyla ortak saklanır
         self.time_field = None      # zaman çubuğunun izlediği alan
         self.window = self._masked = self._times = None     # (başlangıç ya da None, bitiş): yalnızca bu aralık görünür
         self.set_data(gdf)
@@ -198,7 +199,7 @@ class Layer:
         twin = copy.copy(self)
         twin.gdf, twin.selected, twin._cache = self.gdf[mask].reset_index(drop=True), self.selected[mask], {}
         twin.fids = None if self.fids is None else np.asarray(self.fids)[mask]
-        twin.filter, twin._masked, twin._passed, twin._times, twin.history = "", None, None, None, None
+        twin.filter, twin._masked, twin._passed, twin._times, twin._drawn, twin.history = "", None, None, None, {}, None
         return twin
 
     def set_filter(self, text):
@@ -295,12 +296,15 @@ class Layer:
 
     def feature_sizes(self):
         """Dereceli boyut: nokta çapı; çizgide kalınlık bunun beşte biridir."""
-        if not self.grad or self.grad["kind"] != "size" or self.grad["field"] not in self.gdf:
+        if self.symbol or not self.grad or self.grad["kind"] != "size" or self.grad["field"] not in self.gdf:
             return None
         return np.array([*self.grad["sizes"], 3.0])[self._classes()]
 
     def legend(self):
         """(ad, renk, boyut) satırları; tek sembolde boş."""
+        if self.symbol:
+            from . import diagrams
+            return diagrams.legend(self)
         if self.cat_field:
             rows = [(v, c, None) for v, c in self.cats]
             if self.gdf is not None and self.cat_field in self.gdf:
@@ -322,6 +326,9 @@ class Layer:
         return not (self.min_scale and scale > self.min_scale) and not (self.max_scale and scale < self.max_scale)
 
     def feature_colors(self):
+        if self.symbol:
+            from . import diagrams
+            return diagrams.colors(self)
         if self.grad and self.grad["kind"] == "color" and self.grad["field"] in self.gdf:
             return np.array([*self.grad["colors"], OTHER_COLOR], dtype=object)[self._classes()]
         if not self.cat_field or self.cat_field not in self.gdf:

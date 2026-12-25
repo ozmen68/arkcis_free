@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import shapely
 
-from . import core, edit, render
+from . import core, diagrams, edit, render
 from .core import PaftaError
 
 TEMPLATE = Path(__file__).with_name("webmap.html")
@@ -60,8 +60,9 @@ def _vector(layer, origin, fields, detail):
         labels = [render.format_value(v) for v in values]
     columns = [plain(layer.gdf[f]) for f in fields]
     feats, kinds = [], []
+    off = diagrams.hidden(layer)
     for i, geom in enumerate(arr):
-        if geom is None or geom.is_empty:
+        if geom is None or geom.is_empty or (off is not None and off[i]):
             continue
         # karışık koleksiyonlar türlerine ayrılır
         groups = {}

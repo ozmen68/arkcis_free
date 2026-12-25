@@ -7,7 +7,7 @@ import numpy as np
 from PySide6.QtCore import QByteArray, QMarginsF, QPointF, QRectF, QSizeF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPageLayout, QPageSize, QPainter, QPainterPath, QPdfWriter, QPen
 
-from . import render
+from . import diagrams, render
 from .core import PaftaError
 
 PAGES = {"A5": (210, 148), "A4": (297, 210), "A3": (420, 297), "A2": (594, 420), "A1": (841, 594), "A0": (1189, 841)}
@@ -189,6 +189,19 @@ def _legend(p, it, layers, w, h, mm, dpi):
     left = [l for l in layers if l.kind != "table" and not l.online]
     for n, layer in enumerate(left):
         rows = layer.legend()
+        if layer.symbol and layer.symbol["kind"] == diagrams.TWO:
+            side = row * 3
+            if y + row + side > h:
+                break
+            text(0, layer.name)
+            y += row
+
+            def note(x, top, s, base=y):
+                p.setPen(INK)
+                p.drawText(QRectF(x + 2 * mm, top, max(1, w - x), row), int(Qt.AlignLeft | Qt.AlignVCenter), s)
+            diagrams.draw_pair_legend(p, layer, 0, y, side, note)
+            y += side + row * .3
+            continue
         if layer.raster and not layer.raster_classes:
             if y + row * 2 > h:
                 break

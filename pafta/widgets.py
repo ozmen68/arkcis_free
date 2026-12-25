@@ -9,7 +9,7 @@ from PySide6.QtGui import QPainterPath, QColor, QIcon, QImage, QPainter, QPen, Q
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QSpinBox, QStyledItemDelegate, QTableView, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
-from . import core, edit, gdb, render, symbology, topology
+from . import core, diagrams, edit, gdb, render, symbology, topology
 
 
 class _DrawSignals(QObject):
@@ -952,7 +952,54 @@ class StyleDialog(QDialog):
             modes.append(("Dereceli renk", "color"))
             if l.geometry_name() in ("Nokta", "Çizgi"):
                 modes.append(("Dereceli boyut", "size"))
-        self.mode = self._combo(modes, "category" if l.cat_field else g.get("kind", "single"))
+            modes += [(diagrams.TITLES[d], d) for d in (diagrams.PIE, diagrams.BARS)]
+            if l.geometry_name() == "Alan":
+                modes.append((diagrams.TITLES[diagrams.DOTS], diagrams.DOTS))
+        if len(numeric) > 1:
+            modes.append((diagrams.TITLES[diagrams.TWO], diagrams.TWO))
+        if l.geometry_name() == "Nokta":
+            modes.append((diagrams.TITLES[diagrams.HEAT], diagrams.HEAT))
+        if l.fields:
+            modes.append((diagrams.TITLES[diagrams.RULES], diagrams.RULES))
+        s = l.symbol or {}
+        chart, colored = {diagrams.PIE, diagrams.BARS}, {diagrams.PIE, diagrams.BARS, diagrams.DOTS}
+        self.mode = self._combo(modes, s.get("kind") or ("category" if l.cat_field else g.get("kind", "single")))
+        chosen = dict(s["fields"]) if s.get("kind") in colored else {}
+        self.parts = QTableWidget(len(numeric), 2)
+        self.parts.setHorizontalHeaderLabels(["Alan", "Renk"])
+        self.parts.setColumnWidth(0, 220)
+        for i, f in enumerate(numeric):
+            cell = QTableWidgetItem(str(f))
+            cell.setData(Qt.UserRole, f)
+            cell.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+            cell.setCheckState(Qt.Checked if f in chosen else Qt.Unchecked)
+            self.parts.setItem(i, 0, cell)
+            self.parts.setCellWidget(i, 1, ColorButton(chosen.get(f, core.PALETTE[i % len(core.PALETTE)])))
+        self.chart_size = QDoubleSpinBox(minimum=8, maximum=300, decimals=0, value=s.get("size", 40))
+        self.scaled = QCheckBox("Büyüklük değere göre değişsin", checked=s.get("scaled", True))
+        self.per = NumberBox(s.get("per", self._dot_value(numeric)))
+        self.dot = QDoubleSpinBox(minimum=1, maximum=20, decimals=1, value=s.get("dot", 2.5))
+        two = s["fields"] if s.get("kind") == diagrams.TWO else [None, numeric[1] if len(numeric) > 1 else None]
+        self.first, self.second = self._combo(numeric, two[0]), self._combo(numeric, two[1])
+        self.pair = self._combo(diagrams.PAIRS, s.get("pair"))
+        self.radius = QDoubleSpinBox(minimum=2, maximum=200, decimals=0, value=s.get("radius", 25))
+        self.weight = self._combo([("Hepsi eşit", None), *[(str(f), f) for f in numeric]], s.get("field"))
+        self.rules = QTableWidget(0, 3)
+        self.rules.setHorizontalHeaderLabels(["Ad", "Koşul", "Renk"])
+        self.rules.setColumnWidth(0, 110)
+        self.rules.setColumnWidth(1, 230)
+        for r in s.get("rules", []):
+            self._add_rule(*r)
+        add, drop = QPushButton("Kural ekle"), QPushButton("Seçili kuralı sil")
+        add.clicked.connect(lambda: self._add_rule())
+        drop.clicked.connect(lambda: self.rules.removeRow(self.rules.currentRow()))
+        self.rule_buttons = QWidget()
+        line = QHBoxLayout(self.rule_buttons)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.addWidget(add)
+        line.addWidget(drop)
+        self.rule_note = QLabel('İlk uyan kural geçerlidir. Örnek: [nüfus] > 10000 and [tür] == "il"', wordWrap=True)
+        self.others = QCheckBox("Hiçbirine uymayanlar da gri görünsün", checked=s.get("others", True))
         self.cat = self._combo(l.fields, l.cat_field)
         self.field = self._combo(numeric, g.get("field"))
         self.method = self._combo(symbology.METHODS, g.get("method"))
@@ -961,8 +1008,8 @@ class StyleDialog(QDialog):
         for name in symbology.RAMPS:
             self.ramp.addItem(ramp_icon(name), name, name)
         self.ramp.setIconSize(QSize(90, 14))
-        self.ramp.setCurrentIndex(max(0, self.ramp.findData(g.get("ramp"))))
-        self.reverse = QCheckBox("Ters çevir", checked=g.get("reverse", False))
+        self.ramp.setCurrentIndex(max(0, self.ramp.findData(g.get("ramp") or s.get("ramp"))))
+        self.reverse = QCheckBox("Ters çevir", checked=g.get("reverse", s.get("reverse", False)))
         sizes = g.get("sizes") or [4, 24]
         self.size0 = QDoubleSpinBox(minimum=1, maximum=100, decimals=1, value=sizes[0])
         self.size1 = QDoubleSpinBox(minimum=1, maximum=100, decimals=1, value=sizes[-1])
@@ -978,14 +1025,22 @@ class StyleDialog(QDialog):
         for key, label, w, modes_, when in (
                 ("mode", "Gösterim", self.mode, None, True), ("cat", "Alan", self.cat, {"category"}, True),
                 ("field", "Sayısal alan", self.field, {"color", "size"}, True),
+                ("first", "Birinci alan", self.first, {diagrams.TWO}, True), ("second", "İkinci alan", self.second, {diagrams.TWO}, True),
+                ("pair", "Renkler", self.pair, {diagrams.TWO}, True),
+                ("radius", "Etki yarıçapı", self.radius, {diagrams.HEAT}, True), ("weight", "Ağırlık", self.weight, {diagrams.HEAT}, True),
+                ("chart_size", "En büyük boyut", self.chart_size, chart, True), ("scaled", "", self.scaled, chart, True),
+                ("per", "Bir noktanın değeri", self.per, {diagrams.DOTS}, True), ("dot", "Nokta çapı", self.dot, {diagrams.DOTS}, True),
+                ("parts", "Alanlar", self.parts, colored, bool(numeric)),
+                ("rules", "Kurallar", self.rules, {diagrams.RULES}, True), ("rule_buttons", "", self.rule_buttons, {diagrams.RULES}, True),
+                ("rule_note", "", self.rule_note, {diagrams.RULES}, True), ("others", "", self.others, {diagrams.RULES}, True),
                 ("method", "Sınıflandırma", self.method, {"color", "size"}, True),
                 ("classes", "Sınıf sayısı", self.classes, {"color", "size"}, True),
-                ("ramp", "Renk rampası", self.ramp, {"color"}, True), ("reverse", "", self.reverse, {"color"}, True),
+                ("ramp", "Renk rampası", self.ramp, {"color", diagrams.HEAT}, True), ("reverse", "", self.reverse, {"color", diagrams.HEAT}, True),
                 ("size0", "En küçük boyut", self.size0, {"size"}, True), ("size1", "En büyük boyut", self.size1, {"size"}, True),
-                ("color", "Renk", self.color, {"single", "size"}, True),
+                ("color", "Renk", self.color, {"single", "size", *colored}, True),
                 ("width", "Çizgi kalınlığı", self.width, None, kind != "Nokta"),
                 ("line", "Çizgi biçimi", self.line_style, None, kind != "Nokta"),
-                ("size", "Nokta boyutu", self.size, {"single", "category", "color"}, kind in ("Nokta", "Karışık")),
+                ("size", "Nokta boyutu", self.size, {"single", "category", "color", diagrams.RULES, diagrams.TWO, *chart}, kind in ("Nokta", "Karışık")),
                 ("marker", "Nokta biçimi", self.marker, None, kind in ("Nokta", "Karışık")),
                 ("pattern", "Dolgu", self.pattern, None, kind in ("Alan", "Karışık")),
                 ("fill", "Dolgu yoğunluğu", self.fill, None, kind in ("Alan", "Karışık"))):
@@ -1010,6 +1065,37 @@ class StyleDialog(QDialog):
         self.values.setVisible(mode == "category")
         if mode == "category" and not self.cats:
             self._new_categories()
+
+    def _dot_value(self, numeric):
+        """Yaklaşık 5000 nokta çıkaran yuvarlak değer."""
+        total = max((float(np.nansum(np.clip(diagrams.numbers(self.layer, f), 0, None))) for f in numeric), default=0)
+        return core.round_step(total / 5000) if total > 0 else 1.0
+
+    def _add_rule(self, name=None, text="", color=None):
+        n = self.rules.rowCount()
+        self.rules.insertRow(n)
+        self.rules.setItem(n, 0, QTableWidgetItem(name or f"Kural {n + 1}"))
+        self.rules.setItem(n, 1, QTableWidgetItem(text))
+        self.rules.setCellWidget(n, 2, ColorButton(color or core.PALETTE[n % len(core.PALETTE)]))
+
+    def _symbol(self, mode):
+        """Formdaki özel gösterim ayarı; öbür gösterimlerde None."""
+        if mode not in diagrams.TITLES:
+            return None
+        s = {"kind": mode}
+        if mode == diagrams.RULES:
+            t = self.rules
+            text = lambda r, c: t.item(r, c).text().strip() if t.item(r, c) else ""
+            s |= {"rules": [[text(r, 0) or f"Kural {r + 1}", text(r, 1), t.cellWidget(r, 2).color] for r in range(t.rowCount())], "others": self.others.isChecked()}
+        elif mode == diagrams.HEAT:
+            s |= {"radius": self.radius.value(), "field": self.weight.currentData(), "ramp": self.ramp.currentData(), "reverse": self.reverse.isChecked()}
+        elif mode == diagrams.TWO:
+            s |= {"fields": [self.first.currentData(), self.second.currentData()], "pair": self.pair.currentData()}
+        else:
+            t = self.parts
+            s["fields"] = [[t.item(r, 0).data(Qt.UserRole), t.cellWidget(r, 1).color] for r in range(t.rowCount()) if t.item(r, 0).checkState() == Qt.Checked]
+            s |= {"per": self.per.value(), "dot": self.dot.value()} if mode == diagrams.DOTS else {"size": self.chart_size.value(), "scaled": self.scaled.isChecked()}
+        return diagrams.check(self.layer, s)
 
     def _new_categories(self, *_):
         twin = self.layer.snapshot()
@@ -1132,6 +1218,7 @@ class StyleDialog(QDialog):
             if text:
                 edit.evaluate(l.gdf.iloc[:50], text)  # hatalı ifade kaydedilmesin
             mode = self.mode.currentData()
+            l.symbol = self._symbol(mode)
             if mode in ("color", "size"):
                 l.graduate(self.field.currentData(), mode, self.method.currentData(), self.classes.value(),
                            self.ramp.currentData(), self.reverse.isChecked(), (self.size0.value(), self.size1.value()))

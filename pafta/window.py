@@ -28,7 +28,7 @@ from . import raster, script, tools
 from .georefui import GeorefWindow
 from .layoutui import LayoutWindow
 from .modelui import ModelWindow
-from . import geocode, places, recovery
+from . import catalog, geocode, places, recovery
 from . import deepui, droneui, engine, zoo, zooui
 from .shareui import FlowPanel, Sharing
 from .timeui import TimeBar
@@ -222,6 +222,7 @@ class MainWindow(QMainWindow):
         gdb = act(m, "Dosya veritabanı (.gdb) aç…", self.choose_gdb, "Ctrl+G")
         m.addSeparator()
         base = act(m, "Altlık ekle: OpenStreetMap", lambda: self.add_layers([online.xyz(*online.OSM)]))
+        act(m, "OpenStreetMap verisi indir…", self.download_osm)
         act(m, "XYZ karo katmanı…", self.add_xyz)
         act(m, "WMS katmanı…", self.add_wms)
         act(m, "WMTS katmanı…", self.add_wmts)
@@ -2029,6 +2030,36 @@ class MainWindow(QMainWindow):
                     self.add_layers([online.wmts(e, url)])
             self.run("Sunucu sorgulanıyor…", lambda: online.wmts_layers(url), pick)
 
+    def download_osm(self, values=None):
+        """Ekrandaki alanın yol, bina, iş yeri gibi verisini düzenlenebilir katmanlar olarak indirir."""
+        if self.crs is None:
+            return self.error("Önce haritayı veri istediğin yere getir: bir altlık ekle ve üstteki arama kutusuna yerin adını yaz.")
+        if values is None:
+            dlg = FormDialog(self, "OpenStreetMap verisi indir", [
+                ("themes", "Konular", "checks", [(n, n, n in ("Yollar", "Binalar")) for n in osm.THEMES]),
+                ("own", osm.OWN, "text", ""),
+                ("path", "Dosya", "save", (tools.free_path(self.folder(), "openstreetmap", ".gpkg"), "GeoPackage (*.gpkg)"))],
+                f"Ekrandaki alanın verisi iner (en fazla {osm.MAX_AREA} km²). “{osm.OWN}” için OpenStreetMap etiketini yaz; örnek: amenity=school. "
+                "Alanın sınırları OpenStreetMap'in genel sunucusuna gönderilir. Veriyi gönüllüler girer; eksik ya da eski olabilir.", "İndir")
+            if dlg.exec() != QDialog.Accepted:
+                return None
+            values = dlg.values()
+        ok, box = self._try(lambda: catalog.region(shapely.box(*self.canvas.extent()), self.crs).bounds)
+        if not ok:
+            return None
+        stop, path = threading.Event(), values["path"]
+
+        def work():
+            names = osm.download(box, values["themes"], path, values["own"], values.get("server", osm.SERVER), deepui._reporter(self, stop))
+            return [core.open_vector(path, n) for n in names]
+
+        def done(layers):
+            for l in layers:
+                l.attribution = "© OpenStreetMap katkıcıları"
+            self.add_layers(layers)
+            self.message.setText(f"{len(layers)} katman, {sum(len(l.gdf) for l in layers):,} nesne indirildi.".replace(",", "."))
+        return self.run("OpenStreetMap sunucusuna soruluyor…", work, done, cancel=stop.set)
+
     def add_wfs(self):
         url = self.ask_url("WFS katmanı", "WFS adresi:")
         if url:
@@ -2262,8 +2293,8 @@ def approved_plugins(text):
 def copy_layer(layer):
     """Aynı veriyi ve görünümü taşıyan bağımsız katman."""
     new = copy.copy(layer)
-    new.selected, new._cache = layer.selected.copy(), {}
-    new.cats, new.grad = copy.deepcopy(layer.cats), copy.deepcopy(layer.grad)
+    new.selected, new._cache, new._drawn = layer.selected.copy(), {}, {}
+    new.cats, new.grad, new.symbol = copy.deepcopy(layer.cats), copy.deepcopy(layer.grad), copy.deepcopy(layer.symbol)
     return new
 
 

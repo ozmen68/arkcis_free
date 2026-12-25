@@ -351,6 +351,9 @@ def delete_field(layer, name):
         layer.label_field = None
     if layer.cat_field == name:
         layer.categorize(None)
+    if layer.symbol and (f"[{name}]" in str(layer.symbol.get("rules")) or name == layer.symbol.get("field")
+                         or name in [f[0] if isinstance(f, (list, tuple)) else f for f in layer.symbol.get("fields", [])]):
+        layer.symbol = None
     if f"[{name}]" in layer.filter:
         layer.filter = ""
     if layer.grad and layer.grad["field"] == name:

@@ -15,7 +15,7 @@ from rasterio.transform import from_bounds
 from rasterio.warp import reproject
 from rasterio.windows import Window
 
-from . import online, symbology
+from . import diagrams, online, symbology
 from .edit import evaluate
 
 SELECT = QColor("#00c8e6")
@@ -84,9 +84,27 @@ def _split(geoms, owner):
         yield owner[idx[s]], part
 
 
+def _rows(layer, tree, ext):
+    """Görünümdeki satırlar; hiçbir kurala uymayanlar çizilmez."""
+    rows, off = np.sort(tree.query(shapely.box(*ext))), diagrams.hidden(layer)
+    return rows if off is None else rows[~off[rows]]
+
+
 def draw_vector(p, layer, crs, ext, w, h, k, selection=True):
+    kind = layer.symbol["kind"] if layer.symbol else None
+    if kind == diagrams.HEAT:
+        return diagrams.draw_heat(p, layer, crs, ext, w, h, k)
+    _draw_shapes(p, layer, crs, ext, w, h, k, selection)
+    if kind == diagrams.DOTS:
+        diagrams.draw_dots(p, layer, crs, ext, w, h, k)
+    elif kind in (diagrams.PIE, diagrams.BARS):
+        diagrams.draw_charts(p, layer, crs, ext, w, h, k)
+    return None
+
+
+def _draw_shapes(p, layer, crs, ext, w, h, k, selection):
     arr, tree, _ = layer.geoms(crs)
-    rows = np.sort(tree.query(shapely.box(*ext)))
+    rows = _rows(layer, tree, ext)
     if not len(rows):
         return
     sx, sy = w / (ext[2] - ext[0]), h / (ext[3] - ext[1])
@@ -150,7 +168,7 @@ def draw_labels(p, layer, crs, ext, w, h, k, used):
     if not (layer.label_expr or layer.label_field in layer.gdf):
         return
     arr, tree, _ = layer.geoms(crs)
-    rows = np.sort(tree.query(shapely.box(*ext)))
+    rows = _rows(layer, tree, ext)
     if not len(rows):
         return
     sx, sy = w / (ext[2] - ext[0]), h / (ext[3] - ext[1])
