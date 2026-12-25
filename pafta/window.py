@@ -29,10 +29,11 @@ from . import raster, script, tools
 from .georefui import GeorefWindow
 from .layoutui import LayoutWindow
 from .modelui import ModelWindow
-from . import catalog, climate, cogo, diagrams, geocode, pdfmap, places, recovery, sketch, survey, tilepack
+from . import catalog, climate, cogo, demedit, diagrams, flood, geocode, pdfmap, places, recovery, sketch, survey, tilepack
 from . import deepui, droneui, engine, zoo, zooui
 from .shareui import FlowPanel, Sharing
 from .timeui import TimeBar, suggest
+from .waterui import WaterBar
 from .toolui import BatchDialog, History, PluginDialog, PythonPanel, Toolbox, ToolForm
 from .routeui import RoutePanel
 from .widgets import AttributeTable, DomainDialog, FormDialog, MapCanvas, StyleDialog, TopologyDialog
@@ -116,6 +117,10 @@ class MainWindow(QMainWindow):
         self.time = TimeBar(self)
         self.time.hide()
         box.addWidget(self.time)
+        self.water = WaterBar(self)
+        self.water.hide()
+        box.addWidget(self.water)
+        self.takers = {}        # haritada çizim bekleyen araç pencereleri: kip -> işlev
         self.setCentralWidget(middle)
         self._docks()
         self._status()
@@ -303,7 +308,7 @@ class MainWindow(QMainWindow):
 
         m = self.menuBar().addMenu("Raster")
         groups = {}
-        for family in ("Raster", "Görüntü", "Ağ ve konum", "3B", "İstatistik", "Ölçme ve imar", "Sektör"):
+        for family in ("Raster", "Görüntü", "Ağ ve konum", "3B", "İstatistik", "Arazi ve afet", "Ölçme ve imar", "Sektör"):
             if family != "Raster":
                 m = self.menuBar().addMenu(family)
             if family == "Görüntü":
@@ -328,6 +333,10 @@ class MainWindow(QMainWindow):
             if family == "İstatistik":
                 act(m, "Yeni grafik…", self.open_chart, "Ctrl+Shift+G")
                 act(m, "Zaman çubuğu", self.time.toggle, "Ctrl+Shift+T")
+            if family == "Arazi ve afet":
+                act(m, "Su düzeyi çubuğu", self.water.toggle, "Ctrl+Shift+L")
+                act(m, "Yükseklik modelini elle düzelt…", self.edit_dem)
+                act(m, "Nokta bulutunu elle düzenle…", self.edit_cloud)
             for t in [t for t in tools.ALL.values() if t.group.startswith(family + ": ")]:
                 if t.group not in groups:
                     groups[t.group] = m.addMenu(t.group.removeprefix(family + ": "))
@@ -505,6 +514,7 @@ class MainWindow(QMainWindow):
         self.touch()
         self.samples.refresh(False)
         self.time.refresh()
+        self.water.refresh()
         self.table.set_layer(self.current())
         self._show_handles()
         self.canvas.refresh()
@@ -587,6 +597,22 @@ class MainWindow(QMainWindow):
             win.rebuild()
         return win
 
+    def edit_dem(self):
+        from .handui import DemEditor
+        layer = self.current()
+        layer = layer if layer is not None and tools.fits(layer, "raster") else next((l for l in self.layers if tools.fits(l, "raster")), None)
+        if layer is None:
+            return self.error("Önce düzeltilecek yükseklik rasterini aç.")
+        return self._tool_window(lambda: DemEditor(self, layer))
+
+    def edit_cloud(self):
+        from .handui import CloudEditor
+        layer = self.current()
+        layer = layer if layer is not None and tools.fits(layer, "cloud") else next((l for l in self.layers if tools.fits(l, "cloud")), None)
+        if layer is None:
+            return self.error("Önce düzenlenecek nokta bulutunu (.las, .laz) aç.")
+        return self._tool_window(lambda: CloudEditor(self, layer))
+
     def open_profile(self, lines):
         from .sceneui import ProfileWindow
         return self._tool_window(lambda: ProfileWindow(self, lines))
@@ -602,6 +628,8 @@ class MainWindow(QMainWindow):
             if len(points) > 1:
                 self.open_profile(core.Layer("Kesit hattı", gpd.GeoDataFrame({"ad": ["Hat"]}, geometry=[shapely.LineString(points)], crs=self.crs)))
             return
+        if mode in self.takers:
+            return self.takers[mode](points)
         layer = self.need()
         if layer is None:
             return
@@ -1212,6 +1240,7 @@ class MainWindow(QMainWindow):
         self.route.refresh()
         self.route.show_track()
         self.time.refresh()
+        self.water.refresh()
         self.canvas.refresh()
 
     # --- haritalar
@@ -2660,6 +2689,14 @@ def self_test():
         got = tools.execute("survey_zoning", {"parcels": lots, "boundary": site, "blocks": block, "name": "no"})
         assert got[0].gdf["alan"].tolist() == [1500, 1500] and len(sketch.draw(got[0], "parsel")) == 3
         assert len(core.open_raster(tmp / "hava.tif").moments()) == 3
+        slope = np.add.outer(np.arange(60) * -.2, np.abs(np.arange(60) - 30) * 1.0).astype("float32") + 50
+        with rasterio.open(tmp / "vadi.tif", "w", driver="GTiff", width=60, height=60, count=1, dtype="float32", crs="EPSG:5254", transform=rasterio.transform.from_origin(5e5, 44e5, 10, 10)) as dst:
+            dst.write(slope, 1)
+        hill = core.open_raster(str(tmp / "vadi.tif"))
+        wet = tools.execute("hazard_rising", {"r": hill}, str(tmp / "su.tif"))[0]
+        assert flood.extent(wet, 50).area.iloc[0] > 0 and tools.execute("hazard_landforms", {"r": hill, "reach": 150.0}, str(tmp / "yer.tif"))[0].raster_classes
+        fixer = demedit.Session(demedit.copy(hill, str(tmp / "duz.tif")).raster)
+        assert fixer.change(shapely.box(5e5 + 100, 44e5 - 200, 5e5 + 200, 44e5 - 100), "fill") and fixer.undo()
         import psycopg
         assert psycopg.pq.__impl__ == "binary"
         win.canvas.stop()

@@ -293,6 +293,8 @@ def draw_raster(p, layer, crs, ext, w, h):
         return
     if now:
         bands, limits = [now], limits[:1]
+    if layer.water is not None:
+        bands, limits = [1, 2], None
     with online.env():
         if layer.online:
             out = _raster_rgba(online.dataset(layer.raster), layer, bands, limits, crs, ext, W, H)
@@ -333,6 +335,11 @@ def _raster_rgba(src, layer, bands, limits, crs, ext, W, H):
     out = np.zeros((H, W, 4), np.uint8)
     good = np.isfinite(dst).all(axis=0)
     dst = np.nan_to_num(dst)
+    if layer.water is not None:
+        from . import flood
+        out[:] = flood.color(dst[0], dst[1], layer.water)
+        out[~good, 3] = 0
+        return out
     if layer.raster_classes:
         for value, _, color in layer.raster_classes:
             c = QColor(color)

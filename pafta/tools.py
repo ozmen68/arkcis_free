@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import core, edit, imagetools, nettools, network, rastertools, sectortools, stattools, surveytools, tools3d
+from . import core, edit, hazardtools, imagetools, nettools, network, rastertools, sectortools, stattools, surveytools, tools3d
 from .core import Layer, PaftaError
 
 LAYERS = ("raster", "vector", "points", "roads", "polygons", "table", "cloud")
@@ -145,10 +145,10 @@ for _group, _items in (("Vektör analizi", _VECTOR), ("Veri", _DATA)):
     for _key, (_title, _note, _params, _fn) in _items.items():
         register(Tool(_key, _group, _title, _note, _params, lambda v, p, fn=_fn: fn(v)))
 for _prefix, _family, _items in (("raster_", "Raster: ", rastertools.TOOLS), ("image_", "Görüntü: ", imagetools.TOOLS),
-                                 ("3d_", "3B: ", tools3d.TOOLS), ("stat_", "İstatistik: ", stattools.TOOLS), ("sector_", "Sektör: ", sectortools.RASTERS)):
+                                 ("3d_", "3B: ", tools3d.TOOLS), ("stat_", "İstatistik: ", stattools.TOOLS), ("sector_", "Sektör: ", sectortools.RASTERS), ("hazard_", "Arazi ve afet: ", hazardtools.RASTERS)):
     for _key, (_group, _title, _note, _params, _fn, _suffix, _ramp) in _items.items():
         register(Tool(_prefix + _key, _family + _group, _title, _note, _params, _fn, _suffix, _ramp))
-for _prefix, _family, _items in (("net_", "Ağ ve konum: ", nettools.TOOLS), ("sector_", "Sektör: ", sectortools.TOOLS), ("survey_", "Ölçme ve imar: ", surveytools.TOOLS)):
+for _prefix, _family, _items in (("net_", "Ağ ve konum: ", nettools.TOOLS), ("sector_", "Sektör: ", sectortools.TOOLS), ("survey_", "Ölçme ve imar: ", surveytools.TOOLS), ("hazard_", "Arazi ve afet: ", hazardtools.TOOLS)):
     for _key, (_group, _title, _note, _params, _fn) in _items.items():
         register(Tool(_prefix + _key, _family + _group, _title, _note, _params, lambda v, p, fn=_fn: fn(v)))
 

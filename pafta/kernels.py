@@ -378,3 +378,63 @@ def rows(gap, out):
             while k < n and edge[k + 1] <= q:
                 k += 1
             out[r, q] = np.sqrt(float(q - at[k])**2 + float(gap[r, at[k]])**2)
+
+
+# --- su baskını ve arazi biçimi ---------------------------------------------------------------------------
+@_jit
+def flood(z, h, w, start, level):
+    """Her hücrenin, sudaki `start` hücrelerinden kesintisiz ulaşılıp su altında kaldığı en düşük düzey. level: sonsuz dolu dizi."""
+    key, item, n = np.empty(1 << 16, np.float64), np.empty(1 << 16, np.int64), 0
+    for i in start:
+        if not np.isnan(z[i]):
+            level[i] = z[i]
+            key, item, n = _push(key, item, n, float(z[i]), i)
+    while n > 0:
+        k, i, n = _pop(key, item, n)
+        if k > level[i]:
+            continue
+        r, c = i // w, i % w
+        for d in range(1, 9):
+            y, x = r + DY[d], c + DX[d]
+            if y < 0 or x < 0 or y >= h or x >= w:
+                continue
+            j = y * w + x
+            if np.isnan(z[j]):
+                continue
+            t = max(level[i], z[j])
+            if t < level[j]:
+                level[j] = t
+                key, item, n = _push(key, item, n, float(t), j)
+
+
+@njit(nogil=True, parallel=True)
+def geomorphons(z, dx, dy, reach, skip, flat, out):
+    """Arazi biçimi: sekiz yönde ufkun zeminden yüksek (+), alçak (-) ya da düz olduğuna bakar. out: artı sayısı * 16 + eksi sayısı."""
+    h, w = z.shape
+    far = np.array([0.0, dx, np.hypot(dx, dy), dy, np.hypot(dx, dy), dx, np.hypot(dx, dy), dy, np.hypot(dx, dy)])
+    for r in prange(h):
+        for c in range(w):
+            here = z[r, c]
+            if np.isnan(here):
+                out[r, c] = 255
+                continue
+            up = down = 0
+            for d in range(1, 9):
+                high, low = -10.0, -10.0
+                n = 1
+                while True:
+                    y, x, s = r + DY[d] * n, c + DX[d] * n, far[d] * n
+                    if y < 0 or x < 0 or y >= h or x >= w or s > reach:
+                        break
+                    if s > skip and not np.isnan(z[y, x]):
+                        t = (z[y, x] - here) / s
+                        high, low = max(high, t), max(low, -t)
+                    n += 1
+                if high == -10.0:
+                    continue
+                a, b = np.arctan(high), np.arctan(low)        # yukarı ve aşağı en dik bakış
+                if a > b and a > flat:
+                    up += 1
+                elif b > a and b > flat:
+                    down += 1
+            out[r, c] = up * 16 + down

@@ -46,6 +46,10 @@ class _Draw(QRunnable):
         return img, errors
 
 
+FREE = ("zone", "cutline")                          # araç pencereleri için serbest alan ve iki noktalı hat; yakalama yapmaz
+DRAWING = ("draw", "split", "profile", *FREE)
+
+
 class MapCanvas(QWidget):
     moved = Signal(object)          # (x, y) ya da None
     viewChanged = Signal()
@@ -164,7 +168,7 @@ class MapCanvas(QWidget):
         pts, self._line = self._line[:-1], []
         self._snap = None
         self.update()
-        if self.mode in ("draw", "split", "profile") and pts:
+        if self.mode in DRAWING and pts:
             self.drawn.emit(self.mode, pts)
         elif self.mode in ("measure", "area") and pts:
             self._line = [*pts, pts[-1]]
@@ -314,7 +318,7 @@ class MapCanvas(QWidget):
             p.setPen(QPen(QColor("#d0342c"), 2))
             p.setBrush(QColor(208, 52, 44, 30))
             pts = QPolygonF([self.to_screen(*q) for q in self._line])
-            filled = self.mode == "area" or (self.mode == "draw" and self.draw_kind == "Polygon")
+            filled = self.mode in ("area", "zone") or (self.mode == "draw" and self.draw_kind == "Polygon")
             p.drawPolygon(pts) if filled else p.drawPolyline(pts)
         if self._drag_from and self.ghost and self._cursor:
             dx, dy = np.subtract(self._cursor, self._drag_from)
@@ -416,10 +420,10 @@ class MapCanvas(QWidget):
         elif e.button() == Qt.LeftButton and self.mode in ("measure", "area"):
             self._line = [*self._line[:-1], self.to_map(pos), self.to_map(pos)]
             self.measured.emit(self.measure_text())
-        elif e.button() == Qt.LeftButton and self.mode in ("draw", "split", "profile"):
-            xy = self.snapped(pos)
+        elif e.button() == Qt.LeftButton and self.mode in DRAWING:
+            xy = self.to_map(pos) if self.mode in FREE else self.snapped(pos)
             self._line = [*self._line[:-1], xy, xy]
-            if self.mode == "draw" and self.draw_kind == "Point":
+            if (self.mode == "draw" and self.draw_kind == "Point") or (self.mode == "cutline" and len(self._line) == 3):
                 self.finish()
             self.update()
         elif e.button() in (Qt.LeftButton, Qt.RightButton) and self.mode == "outline":
@@ -456,8 +460,8 @@ class MapCanvas(QWidget):
             self._line[-1] = self.to_map(pos)
             self.measured.emit(self.measure_text())
             self.update()
-        elif self.mode in ("draw", "split", "profile"):
-            xy = self.snapped(pos)
+        elif self.mode in DRAWING:
+            xy = self.to_map(pos) if self.mode in FREE else self.snapped(pos)
             if self._line:
                 self._line[-1] = xy
             self.update()

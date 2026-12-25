@@ -202,7 +202,7 @@ def _legend(p, it, layers, w, h, mm, dpi):
             diagrams.draw_pair_legend(p, layer, 0, y, side, note)
             y += side + row * .3
             continue
-        if layer.raster and not layer.raster_classes:
+        if layer.raster and not layer.raster_classes and layer.water is None:
             if y + row * 2 > h:
                 break
             text(0, layer.name)

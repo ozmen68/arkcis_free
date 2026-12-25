@@ -4,7 +4,7 @@ Windows için bağımsız, Türkçe masaüstü CBS uygulaması. ArcGIS Pro gerek
 
 Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarımı içermez.
 
-## Sürüm 0.23
+## Sürüm 0.24
 
 - **Veri:** `.gdb`, Shapefile, GeoPackage, GeoJSON, KML, DXF, GML, CSV, OpenStreetMap (.osm, .pbf), LiDAR (.las, .laz), deniz haritası (S-57 .000), DGN, BAG, DTED ve GeoTIFF açar. `.gdb`, Shapefile, GeoPackage, GeoJSON ve CSV, Excel, ODS, KML, GML, DXF, FlatGeobuf, GPX ve MapInfo olarak kaydeder.
 - **Harita:** bir projede birden çok harita, gezinme, ölçek, koordinat dönüşümü, uzunluk ve alan ölçümü. Çizim arka planda yapılır; çok büyük görüntülerin yalnızca ekrandaki kısmı okunur.
@@ -21,6 +21,8 @@ Pafta, Esri ile bağlantılı değildir. Esri kodu, simgesi ya da ekran tasarım
 - **Alanlar:** alan ekleme ve silme, ifadeyle alan hesaplama, ortak alanla tablo birleştirme.
 - **Sayıyla çizim:** çizerken koordinat, kenar ve semt, dönüş açısı, dik ayak ve dik boy yazarak köşe girme; üç noktadan yay; paralel çizgi.
 - **Ölçme ve imar:** NCN ve metin nokta listeleri, koordinat özet çizelgesi, ortak noktalarla dönüşüm ve uyuşumsuz nokta testi, ölçülendirme, röper ölçüleri, alana göre ifraz, tevhid, 18. madde için ortaklık payı, dağıtım ve cetveller, aplikasyon ve röperli kroki sayfaları.
+- **Arazi ve afet:** su baskını (düzeyi kaydırarak izleme, alan, hacim, etkilenen nesneler, animasyon), dere taşkını (HAND), yer şekilleri, ıslaklık ve LS indeksleri, engebelilik, sırt çizgileri, alt havzalar, toprak kaybı (RUSLE), heyelan duyarlılığı.
+- **Elle düzeltme:** yükseklik modelinde çizilen alanı doldurma, düzleme, yükseltme, yumuşatma; nokta bulutunda kesitten ya da haritadan seçilen noktaların sınıfını değiştirme ve silme.
 - **PostGIS:** tablo açma ve yükleme, çok kullanıcılı düzenleme, çakışma çözme, sürüm oluşturma ve ana tabloya aktarma. Parola diske yazılmaz.
 - **Veri kuralları:** değer listeleri, ilişkiler ve 12 topoloji kuralı; geçersiz geometri, yineleme, örtüşme ve boşlukları kendiliğinden düzeltme.
 - **Analiz:** tampon, kes, kesişim, birleşim, fark, kaynaştır, konuma göre birleştir ve diğerleri (11 araç).

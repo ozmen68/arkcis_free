@@ -36,6 +36,7 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 21. Tayf ve zemin hareketi | Mineral ve bitki tayf kitaplığı; hazır InSAR sonuçlarını açma ve yorumlama | Hazır (0.21) |
 | 22. Günlük harita araçları | Arama kutusu, yer imleri, katman süzgeci, otomatik kayıt ve kurtarma, beş yeni gösterim, OpenStreetMap verisi indirme, karo paketi, konumlu PDF, NetCDF ve GRIB | Sürüyor |
 | 23. Türkiye'de ölçme ve imar | Nokta listeleri, özet çizelgesi, ortak noktalarla dönüşüm, sayıyla çizim, ölçülendirme, ifraz, tevhid, 18. madde uygulaması, aplikasyon ve röperli kroki | Sürüyor |
+| 24. Arazi, su ve afet | Su baskını ve su düzeyi çubuğu, dere taşkını, yer şekilleri, arazi indeksleri, sırt ve alt havzalar, RUSLE toprak kaybı, heyelan duyarlılığı, yükseklik modelini ve nokta bulutunu elle düzeltme | Sürüyor |
 
 Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pro/latest/get-started/overview-of-extensions-in-arcgis-pro.html) alındı. Aşama sırası bizim kararımız: sonraki aşamalar öncekilerin üzerine kurulur.
 
@@ -99,3 +100,6 @@ Bunlar yalnızca yazılımla karşılanamaz; açık bir karşılık seçilecek:
 - StreetMap Premium ve Business Analyst verileri: OpenStreetMap ve açık istatistikler
 - ArcGIS Online ve Enterprise hizmetleri: PostGIS ve açık OGC servisleri
 - `.aprx`, `.lyrx` gibi Esri proje dosyaları: ne kadarının açılabileceği araştırılacak
+- Su baskını durgun su hesabıdır: akış hızı, süre, kanal kapasitesi ve yağış-akış modeli yok.
+- Heyelan duyarlılığı yalnızca yapay veriyle ve bilinen yanıtla sınandı; gerçek bir heyelan envanteriyle denenmedi. RUSLE için R ve K değerleri kullanıcıdan istenir.
+- Nokta bulutunu elle düzenleme en çok 60 milyon noktalık dosyayla çalışır.

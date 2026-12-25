@@ -27,6 +27,48 @@ def suggest(low, high):
     return next((name for name, size in (("Saat", 1 / 24), ("Gün", 1), ("Hafta", 7), ("Ay", 30.4), ("Üç ay", 91.3)) if days / size <= 60), "Yıl")
 
 
+def frames(host, steps, change):
+    """Haritanın her adımdaki resmini çizen işlev. steps: (yazı, değer); change(katman kopyası, asıl katmanın kimliği, değer)."""
+    c = host.canvas
+    crs, w, h, ext = host.crs, c.width(), c.height(), c.extent()
+    layers = [(l.snapshot(), id(l)) for l in host.layers]
+
+    def draw():
+        for text, value in steps:
+            for l, key in layers:
+                change(l, key, value)
+            img = QImage(w, h, QImage.Format_RGB888)
+            img.fill(Qt.white)
+            p = QPainter(img)
+            render.draw_map(p, [l for l, _ in layers], crs, ext, w, h, 1.0, False)
+            font = QFont(p.font())
+            font.setPixelSize(20)
+            p.setFont(font)
+            wide = p.fontMetrics().horizontalAdvance(text) + 24
+            p.fillRect(QRectF(12, 12, wide, 36), QColor(255, 255, 255, 225))
+            p.setPen(QColor("#1c2430"))
+            p.drawText(QRectF(12, 12, wide, 36), Qt.AlignCenter, text)
+            p.end()
+            yield np.frombuffer(img.constBits(), np.uint8).reshape(h, img.bytesPerLine())[:, :w * 3].reshape(h, w, 3).copy()
+    return draw
+
+
+def save_gif(parent, host, draw, wait, name, path=None):
+    path = path or QFileDialog.getSaveFileName(parent, "Animasyonu kaydet", name, "GIF animasyonu (*.gif)")[0]
+    if not path:
+        return
+    path = path if path.lower().endswith(".gif") else path + ".gif"
+
+    def work():
+        from PIL import Image
+        try:
+            shots = [Image.fromarray(a).quantize(128) for a in draw()]
+            shots[0].save(path, save_all=True, append_images=shots[1:], duration=wait, loop=0)
+        except OSError as exc:
+            raise PaftaError(f"Animasyon yazılamadı: {exc}") from exc
+    host.run("Animasyon hazırlanıyor…", work, lambda _: host.message.setText(f"Animasyon kaydedildi: {path}"))
+
+
 class TimeBar(QWidget):
     def __init__(self, host):
         super().__init__()
@@ -212,30 +254,11 @@ class TimeBar(QWidget):
 
     def frames(self):
         """Her adımın resmini çizen işlev; arka planda çalışabilir."""
-        c, timed = self.host.canvas, {id(l) for l in self.timed()}
-        crs, w, h = self.host.crs, c.width(), c.height()
-        ext = c.extent()
-        jobs = [(self.window(k), self.text(k)) for k in range(len(self.edges) - 1)]
-        layers = [(l.snapshot(), id(l) in timed) for l in self.host.layers]
+        timed = {id(l) for l in self.timed()}
 
-        def draw():
-            for window, text in jobs:
-                for l, moves in layers:
-                    l.window = window if moves else None
-                img = QImage(w, h, QImage.Format_RGB888)
-                img.fill(Qt.white)
-                p = QPainter(img)
-                render.draw_map(p, [l for l, _ in layers], crs, ext, w, h, 1.0, False)
-                font = QFont(p.font())
-                font.setPixelSize(20)
-                p.setFont(font)
-                wide = p.fontMetrics().horizontalAdvance(text) + 24
-                p.fillRect(QRectF(12, 12, wide, 36), QColor(255, 255, 255, 225))
-                p.setPen(QColor("#1c2430"))
-                p.drawText(QRectF(12, 12, wide, 36), Qt.AlignCenter, text)
-                p.end()
-                yield np.frombuffer(img.constBits(), np.uint8).reshape(h, img.bytesPerLine())[:, :w * 3].reshape(h, w, 3).copy()
-        return draw
+        def change(l, key, window):
+            l.window = window if key in timed else None
+        return frames(self.host, [(self.text(k), self.window(k)) for k in range(len(self.edges) - 1)], change)
 
     def save_gif(self, path=None):
         if self.edges is None:
@@ -243,17 +266,4 @@ class TimeBar(QWidget):
         if len(self.edges) - 1 > MAX_FRAMES:
             return self.host.error(f"Animasyon en fazla {MAX_FRAMES} adım olabilir. Daha uzun bir adım seç.")
         self.play.setChecked(False)
-        path = path or QFileDialog.getSaveFileName(self, "Animasyonu kaydet", "zaman.gif", "GIF animasyonu (*.gif)")[0]
-        if not path:
-            return
-        path = path if path.lower().endswith(".gif") else path + ".gif"
-        draw, wait = self.frames(), self.timer.interval()
-
-        def work():
-            from PIL import Image
-            try:
-                shots = [Image.fromarray(a).quantize(128) for a in draw()]
-                shots[0].save(path, save_all=True, append_images=shots[1:], duration=wait, loop=0)
-            except OSError as exc:
-                raise PaftaError(f"Animasyon yazılamadı: {exc}") from exc
-        self.host.run("Animasyon hazırlanıyor…", work, lambda _: self.host.message.setText(f"Animasyon kaydedildi: {path}"))
+        save_gif(self, self.host, self.frames(), self.timer.interval(), "zaman.gif", path)

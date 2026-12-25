@@ -4,6 +4,7 @@ Komşuluk ve hücre işlemleri parça parça yürür; büyük rasterler belleğe
 Hidroloji, maliyet ve uzaklık bütün yüzeyi birlikte gerektirir: diziler belleğe sığmazsa geçici dosyada tutulur (Scratch).
 """
 import ast
+import json
 import os
 import re
 import shutil
@@ -173,6 +174,13 @@ def _finish(path):
             dst.build_overviews(levels, Resampling.nearest if "int" in dst.dtypes[0] else Resampling.average)
     layer = open_raster(path)
     return layer
+
+
+def _classed(path, classes):
+    """Sınıf adlarını ve renklerini dosyaya yazar, katmanı açar. classes: (değer, ad, renk)"""
+    with rasterio.open(path, "r+") as dst:
+        dst.update_tags(1, PAFTA_SINIFLAR=json.dumps([list(c) for c in classes], ensure_ascii=False))
+    return _finish(path)
 
 
 def _write(path, arr, transform, crs, dtype="float32", nodata=NODATA):

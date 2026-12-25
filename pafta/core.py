@@ -75,7 +75,7 @@ class Layer:
     _next = 0
     STYLE = ("name", "color", "width", "size", "opacity", "visible", "label_field", "cat_field", "cats", "grad",
              "fill", "pattern", "line_style", "marker", "label_expr", "label_size", "label_color", "label_along",
-             "min_scale", "max_scale", "raster_ramp", "raster_reverse", "attribution", "stretch", "raster_classes", "time_field", "filter", "symbol")
+             "min_scale", "max_scale", "raster_ramp", "raster_reverse", "attribution", "stretch", "raster_classes", "time_field", "filter", "symbol", "water")
 
     def __init__(self, name, gdf=None, path=None, sublayer=None, raster=None, geom_type=None,
                  online=False, attribution=""):
@@ -95,6 +95,7 @@ class Layer:
         self.min_scale = self.max_scale = 0  # paydalar; 0 sınırsız. min: en uzak, max: en yakın
         self.raster_ramp, self.raster_reverse = "Gri", False
         self.raster_classes = None  # sınıflı raster: [[değer, ad, renk]]
+        self.water = None           # su baskını rasterinde gösterilen düzey (flood.py)
         self.online, self.attribution = online, attribution
         self.dirty = path is None and not online
         self.stretch = None
@@ -333,6 +334,9 @@ class Layer:
             return [(t, c, None) for t, c in zip(text, self.grad["colors"])]
         if self.raster_classes:
             return [(name, color, None) for _, name, color in self.raster_classes]
+        if self.water is not None:
+            from . import flood
+            return flood.legend(self)
         return []
 
     def in_scale(self, scale):
@@ -708,11 +712,16 @@ def open_raster(path) -> Layer:
     with rasterio.open(path) as src:
         layer.attribution = src.tags().get("KAYNAK", "")
         middle = _positive(src.tags(1).get("PAFTA_SIFIR"))
+        wet = src.tags().get("PAFTA_SU")
     if timed and not middle:                        # iklim verisi: bütün tarihler aynı renk ölçeğinde
         layer.raster_ramp, layer.stretch = "Algısal", ([1], [_overall(path)])
     if middle:                                       # artı ve eksi değerli veri: rengin ortası sıfır
         layer.raster_ramp, layer.stretch = "Kırmızı-Mavi", ([1], [(-middle, middle)])
     layer.raster_stretch()  # her çizimde yeniden hesaplanmasın
+    if wet:
+        from . import flood
+        found = flood.info(layer)
+        layer.water = flood.suggest(found)[0] if found else None
     return layer
 
 
