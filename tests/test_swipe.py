@@ -49,7 +49,10 @@ def test_curtain_shows_one_layer_on_each_side(win, monkeypatch):  # noqa: F811
     wait(win)
     assert c.swipe is None and at(.4) == at(.6)
     win.compare()
-    win.remove_layer(layers[0]) if hasattr(win, "remove_layer") else win.layers.remove(layers[0])
+    monkeypatch.setattr(win, "need", lambda **kw: layers[0])       # listede seçili katman
+    layers[0].dirty = False
+    win.remove_layer()
+    assert layers[0] not in win.layers
     c.refresh()
     wait(win)
     assert c.swipe is None and win.errors == []
