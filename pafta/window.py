@@ -29,7 +29,7 @@ from . import raster, script, tools
 from .georefui import GeorefWindow
 from .layoutui import LayoutWindow
 from .modelui import ModelWindow
-from . import catalog, climate, diagrams, geocode, pdfmap, places, recovery, tilepack
+from . import catalog, climate, cogo, diagrams, geocode, pdfmap, places, recovery, sketch, survey, tilepack
 from . import deepui, droneui, engine, zoo, zooui
 from .shareui import FlowPanel, Sharing
 from .timeui import TimeBar, suggest
@@ -303,7 +303,7 @@ class MainWindow(QMainWindow):
 
         m = self.menuBar().addMenu("Raster")
         groups = {}
-        for family in ("Raster", "Görüntü", "Ağ ve konum", "3B", "İstatistik", "Sektör"):
+        for family in ("Raster", "Görüntü", "Ağ ve konum", "3B", "İstatistik", "Ölçme ve imar", "Sektör"):
             if family != "Raster":
                 m = self.menuBar().addMenu(family)
             if family == "Görüntü":
@@ -435,8 +435,56 @@ class MainWindow(QMainWindow):
         for a, text in ((merge, "Birleştir"), (delete, "Sil"), (snap, "Yakalama")):
             a.setIconText(text)
             bar.addAction(a)
+        self.command = QLineEdit(placeholderText="Koordinat ya da kenar<semt")
+        self.command.setMaximumWidth(210)
+        self.command.setToolTip("Çizerken köşeyi sayıyla gir ve Enter'a bas.\n" + cogo.HELP)
+        self.command.returnPressed.connect(self.draw_command)
+        bar.addWidget(self.command)
 
     # --- düzenleme
+    def draw_command(self):
+        """Çizilen şekle yazılan koordinat, kenar ya da açıdan köşe ekler."""
+        layer = self.current()
+        if self.canvas.mode not in ("draw", "split") or layer is None or layer.kind != "vector":
+            return self.error("Önce düzenlenecek katmanı seçip Çiz düğmesine bas.")
+
+        def work():
+            survey._metric(layer.gdf, layer.name)
+            pts = [tuple(p) for p in edit.to_layer(self.canvas.points(), self.crs, layer.crs)] if self.canvas.points() else []
+            pts, end = cogo.command(self.command.text(), pts)
+            one = self.canvas.mode == "draw" and self.canvas.draw_kind == "Point"
+            return [tuple(p) for p in edit.to_layer(pts, layer.crs, self.crs)] if pts else [], end or one
+        ok, result = self._try(work)
+        if ok:
+            self.command.clear()
+            self.canvas.set_points(*result)
+        return None
+
+    def _number_sketch(self, layers):
+        """Her krokinin katmanları ayrı ad alır; önceki krokilerin sayfalarında yenisi görünmez."""
+        used, n = {l.name for l in self.all_layers()}, 1
+        while any(l.name.replace("Kroki:", f"Kroki {n}:" if n > 1 else "Kroki:") in used for l in layers):
+            n += 1
+        for l in layers:
+            l.name = l.name.replace("Kroki:", f"Kroki {n}:" if n > 1 else "Kroki:")
+        for page in self.layouts:
+            if any(i["kind"] == "table" and i["layer"].startswith("Kroki") for i in page["items"]):
+                for i in page["items"]:
+                    if i["kind"] == "map":
+                        i["hidden"] = [*i["hidden"], *(l.name for l in layers)]
+
+    def sketch_page(self, v, layers):
+        """Kroki aracının katmanlarından sayfa düzeni açar."""
+        hidden = [l.name for l in self.layers if l.kind == "vector" and l not in layers and l.name.startswith("Kroki")]
+        page = sketch.sheet(layers, v["layer"], v["name"], v["kind"], v["place"], v["title"].strip(), self.maps[self.map_index].name, hidden)
+        names = {l["name"] for l in self.layouts}
+        base, n = page["name"], 2
+        while page["name"] in names:
+            page["name"], n = f"{base} {n}", n + 1
+        self.layouts.append(page)
+        self.touch()
+        self.open_layout(page)
+
     def _snap(self, x, y, tol):
         return edit.snap(self.layers, self.crs, x, y, tol) if self.snap_on else None
 
@@ -1748,8 +1796,12 @@ class MainWindow(QMainWindow):
 
         def done(layers):
             self.log.add({**entry, "seconds": time.monotonic() - start, "outputs": [l.name for l in layers]})
+            if key == "survey_sketch":
+                self._number_sketch(layers)
             self.add_layers(layers)
             self.flow.tool_ran(key)
+            if key == "survey_sketch" and layers:
+                self._try(self.sketch_page, v, layers)
             if key in ("image_series", "raster_climate_series") and layers:
                 self.chart_series(layers[0])
             if not layers:
@@ -2602,6 +2654,11 @@ def self_test():
             v = f.createVariable("t2m", "f4", ("time", "lat", "lon"))
             v[:], v.units = 280, "K"
         climate.convert(climate.variables(tmp / "hava.nc")[0], tmp / "hava.tif")
+        lots = core.Layer("parsel", gpd.GeoDataFrame({"no": ["1", "2"]}, geometry=[shapely.box(5e5 + 50 * i, 44e5, 5e5 + 50 * i + 50, 44e5 + 40) for i in (0, 1)], crs=square.crs))
+        site = core.Layer("sınır", gpd.GeoDataFrame(geometry=[shapely.box(5e5, 44e5, 5e5 + 100, 44e5 + 40)], crs=square.crs))
+        block = core.Layer("ada", gpd.GeoDataFrame(geometry=[shapely.box(5e5, 44e5, 5e5 + 100, 44e5 + 30)], crs=square.crs))
+        got = tools.execute("survey_zoning", {"parcels": lots, "boundary": site, "blocks": block, "name": "no"})
+        assert got[0].gdf["alan"].tolist() == [1500, 1500] and len(sketch.draw(got[0], "parsel")) == 3
         assert len(core.open_raster(tmp / "hava.tif").moments()) == 3
         import psycopg
         assert psycopg.pq.__impl__ == "binary"

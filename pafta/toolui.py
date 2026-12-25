@@ -52,7 +52,7 @@ class ToolForm(FormDialog):
             elif kind in ("cell", "cell_m"):
                 fields.append((key, label, "number", 1.0))
             elif kind == "file":
-                fields.append((key, label, "save", ("", CLOUD_FILTER if arg == ".laz" else VECTOR_FILTER)))
+                fields.append((key, label, "save", ("", CLOUD_FILTER if arg == ".laz" else arg if arg and "(*" in arg else VECTOR_FILTER)))
             elif kind == "open":
                 fields.append((key, label, "open", ("", arg)))
             elif kind == "formula":

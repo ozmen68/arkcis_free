@@ -163,6 +163,37 @@ def _draw_shapes(p, layer, crs, ext, w, h, k, selection):
             draw_marker(p, layer.marker, x, y, r)
 
 
+def _middle(g):
+    """Çizginin ortasındaki kenarın iki ucu."""
+    g = max(shapely.get_parts(g), key=shapely.length)
+    c = shapely.get_coordinates(g)
+    run = np.r_[0, np.cumsum(np.hypot(*np.diff(c, axis=0).T))]
+    i = min(len(c) - 2, max(0, int(np.searchsorted(run, run[-1] / 2)) - 1))
+    return c[i:i + 2]
+
+
+def _label_along(p, layer, ends, text, font, fm, tw, k, used):
+    """Etiketi kenar boyunca, kenarın üstüne ve ters durmayacak biçimde yazar."""
+    (x, y), d = ends.mean(0), ends[1] - ends[0]
+    if np.hypot(*d) < tw * .6:                       # ölçü kenara sığmıyor
+        return False
+    angle = np.degrees(np.arctan2(d[1], d[0]))
+    angle = angle - 180 if angle >= 89.99 else angle + 180 if angle < -90.01 else angle      # dik yazı sağdan okunur
+    turn = QTransform().translate(x, y).rotate(angle)
+    area = turn.map(QPolygonF(QRectF(-tw / 2, -fm.ascent() - 2 * k, tw, fm.ascent())))
+    if any(area.intersects(QPolygonF(u)) for u in used if u.intersects(area.boundingRect())):
+        return False
+    used.append(area.boundingRect().adjusted(tw * .1, 0, -tw * .1, 0) if abs(angle) > 10 else area.boundingRect())
+    path = QPainterPath()
+    path.addText(QPointF(-tw / 2, -3 * k), font, text)
+    path = turn.map(path)
+    p.setPen(QPen(QColor("white"), 3 * k, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.setBrush(Qt.NoBrush)
+    p.drawPath(path)
+    p.fillPath(path, QColor(layer.label_color))
+    return True
+
+
 def draw_labels(p, layer, crs, ext, w, h, k, used):
     """Etiketleri yazar. `used`, tüm katmanların ortak dolu alan listesidir; etiketler çakışmaz."""
     if not (layer.label_expr or layer.label_field in layer.gdf):
@@ -193,8 +224,12 @@ def draw_labels(p, layer, crs, ext, w, h, k, used):
         g = shapely.intersection(arr[i], view) if shapely.is_valid(arr[i]) else arr[i]
         if g.is_empty:
             continue
-        x, y = scr(shapely.get_coordinates(shapely.point_on_surface(g)))[0]
         tw = fm.horizontalAdvance(text)
+        if layer.label_along and shapely.get_dimensions(g) == 1:
+            if _label_along(p, layer, scr(_middle(g)), text, font, fm, tw, k, used):
+                drawn += 1
+            continue
+        x, y = scr(shapely.get_coordinates(shapely.point_on_surface(g)))[0]
         size = layer.size if sizes is None else sizes[i]
         dy = -(size / 2 + 3) * k if shapely.get_dimensions(g) == 0 else fm.ascent() / 2
         box = QRectF(x - tw / 2, y + dy - fm.ascent(), tw, fm.height())

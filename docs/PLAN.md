@@ -35,6 +35,7 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 20. Görüntü ve yapay zekâ | Uydu görüntüsü bulma ve bulutsuz birleştirme, kaydırmalı karşılaştırma, indeks zaman grafiği, tarla sınırı, çok bantlı drone, yazıyla nesne arama, nokta bulutunu yapay zekâyla sınıflama | Hazır (0.21) |
 | 21. Tayf ve zemin hareketi | Mineral ve bitki tayf kitaplığı; hazır InSAR sonuçlarını açma ve yorumlama | Hazır (0.21) |
 | 22. Günlük harita araçları | Arama kutusu, yer imleri, katman süzgeci, otomatik kayıt ve kurtarma, beş yeni gösterim, OpenStreetMap verisi indirme, karo paketi, konumlu PDF, NetCDF ve GRIB | Sürüyor |
+| 23. Türkiye'de ölçme ve imar | Nokta listeleri, özet çizelgesi, ortak noktalarla dönüşüm, sayıyla çizim, ölçülendirme, ifraz, tevhid, 18. madde uygulaması, aplikasyon ve röperli kroki | Sürüyor |
 
 Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pro/latest/get-started/overview-of-extensions-in-arcgis-pro.html) alındı. Aşama sırası bizim kararımız: sonraki aşamalar öncekilerin üzerine kurulur.
 
@@ -72,6 +73,10 @@ Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pr
 - Konumlu PDF'te ISO 32000 (Adobe) düzeni okunur ve yazılır; eski OGC düzenindeki PDF elle yerleştirilir. PDF'in çizgileri görüntü olarak gelir, vektöre çevrilmez.
 - NetCDF ve GRIB beş gerçek dosyayla (düz, 0-360 boylamlı, düzeyli ve eğri ızgaralı) denendi. Eğri ızgara düz ızgaraya çevrilirken değerler biraz yumuşar.
 - Nokta yoğunluğunda noktaların yeri rastgeledir; gerçek konum göstermez. Isı haritası ekrandaki yoğunluğa göre renklenir, yakınlaşınca renkler değişir. Web haritasında ısı haritası, pasta, çubuk ve nokta yoğunluğu sade sembolle görünür.
+- 18. madde aracı ön dağıtım yapar: ortaklık payı, sınırlar ve hisseler hesaplanır, ama parselin en az cephesi ve derinliği, yapı ve değer durumu, muvafakat ve kamu yatırım alanları gözetilmez. Adalar uzun kenarına dik dilimlenir; sivri adalarda dar parsel çıkabilir. Yönetmeliğin resmî cetvel biçimi (ekleri) kullanılmaz. Yapay sahalarda (en çok 1.424 parsel, 621 ada) denendi, gerçek bir dosyayla karşılaştırılmadı.
+- Daha önce ortaklık payı kesilmiş parsellerde ek kesinti, toplam oran kesintiden önceki alana göre herkeste eşitlenecek biçimde hesaplanır; yönetmelik bu hesabın formülünü vermediği için bu Pafta'nın yorumudur.
+- Ortak noktalarla dönüşüm iki boyutludur; kotlar ve jeoit dönüşümü yoktur. Netcad'in NCZ çizim dosyası açılmaz, NCN nokta dosyası açılır.
+- Krokiler genel bir A4 sayfasıdır, TKGM'nin resmî formu değildir.
 - Rotada kavşaklardaki dönüş yasakları, canlı trafik, saat aralığı ve toplu taşıma hesaba katılmaz. Araç planı tek depoyla ve en fazla 400 siparişle çalışır.
 - Türkiye için hazır adres veritabanı yoktur; adres eşleme senin yer verinle, OpenStreetMap adresleriyle ya da çevrimiçi sunucuyla yapılır.
 - Modelde tekrar girdilerle, koşul adımlarla tanımlanır; “koşul sağlanana kadar yinele” türünde döngü ve model içinde model yoktur, bunlar Python betiğiyle yapılır.

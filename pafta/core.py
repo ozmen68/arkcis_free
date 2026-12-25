@@ -74,7 +74,7 @@ def crs_label(crs) -> str:
 class Layer:
     _next = 0
     STYLE = ("name", "color", "width", "size", "opacity", "visible", "label_field", "cat_field", "cats", "grad",
-             "fill", "pattern", "line_style", "marker", "label_expr", "label_size", "label_color",
+             "fill", "pattern", "line_style", "marker", "label_expr", "label_size", "label_color", "label_along",
              "min_scale", "max_scale", "raster_ramp", "raster_reverse", "attribution", "stretch", "raster_classes", "time_field", "filter", "symbol")
 
     def __init__(self, name, gdf=None, path=None, sublayer=None, raster=None, geom_type=None,
@@ -91,6 +91,7 @@ class Layer:
         self.grad = None          # dereceli gösterim: field, kind, method, n, ramp, reverse, edges, colors, sizes
         self.fill, self.pattern, self.line_style, self.marker = 0.55, "dolu", "düz", "daire"
         self.label_expr, self.label_size, self.label_color = "", 12, "#1c2430"
+        self.label_along = False  # çizgi etiketi çizgi boyunca yazılır
         self.min_scale = self.max_scale = 0  # paydalar; 0 sınırsız. min: en uzak, max: en yakın
         self.raster_ramp, self.raster_reverse = "Gri", False
         self.raster_classes = None  # sınıflı raster: [[değer, ad, renk]]

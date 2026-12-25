@@ -135,6 +135,22 @@ class MapCanvas(QWidget):
         self._snap = self.snapper(*xy, 10 * self.res) if self.snapper else None
         return self._snap or xy
 
+    def points(self):
+        """Çizilmekte olan şeklin köşeleri."""
+        return self._line[:-1]
+
+    def set_points(self, pts, done=False):
+        """Köşeleri sayıyla girilenlerle değiştirir; yeni köşe görünmüyorsa haritayı oraya kaydırır."""
+        self._line = [*pts, pts[-1]] if pts else []
+        if pts and not done:
+            ext = self.extent()
+            if not (ext[0] <= pts[-1][0] <= ext[2] and ext[1] <= pts[-1][1] <= ext[3]):
+                self.centre = tuple(pts[-1])
+                self.refresh()
+        self.update()
+        if done:
+            self.finish()
+
     def _near_handle(self, pos):
         if not len(self.handles):
             return None
@@ -1130,6 +1146,9 @@ class StyleDialog(QDialog):
         form.addRow("ya da ifade", self.label_expr)
         form.addRow("Yazı boyu", self.label_size)
         form.addRow("Renk", self.label_color)
+        self.label_along = QCheckBox("Çizgi boyunca yaz", checked=l.label_along)
+        self.label_along.setVisible(l.geometry_name() == "Çizgi")
+        form.addRow(self.label_along)
         form.addRow(QLabel(edit.HELP, wordWrap=True))
 
     def _raster(self, tabs):
@@ -1232,6 +1251,7 @@ class StyleDialog(QDialog):
             l.line_style, l.marker, l.pattern = (w.currentData() for w in (self.line_style, self.marker, self.pattern))
             l.fill = self.fill.value() / 100
             l.label_field, l.label_expr = self.label.currentData(), text
+            l.label_along = self.label_along.isChecked()
             l.label_size, l.label_color = int(self.label_size.value()), self.label_color.color
         elif l.raster and not l.online:
             self._apply_raster(l)

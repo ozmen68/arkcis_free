@@ -249,6 +249,11 @@ def _scalebar(p, it, scale, w, mm):
         p.drawRect(QRectF(i * px / 4, 5.5 * mm, px / 4, 1.8 * mm))
 
 
+def _cell(v, digits):
+    """Hücre yazısı; ondalık sayısı verilmişse sondaki sıfırlar kalır."""
+    return f"{v:.{digits}f}".replace(".", ",") if digits is not None and isinstance(v, (float, np.floating)) and np.isfinite(v) else render.format_value(v)
+
+
 def _table(p, it, layers, w, h, mm):
     layer = next((l for l in layers if l.name == it["layer"] and l.gdf is not None), None)
     if layer is None:
@@ -267,7 +272,7 @@ def _table(p, it, layers, w, h, mm):
             p.drawRect(box)
             p.setFont(_font(it["size"], mm, r == 0))
             p.setPen(INK)
-            s = str(f) if r == 0 else render.format_value(data[f].iat[r - 1])
+            s = str(f) if r == 0 else _cell(data[f].iat[r - 1], (it.get("digits") or {}).get(f))
             p.drawText(box.adjusted(mm, 0, -mm, 0), int(Qt.AlignLeft | Qt.AlignVCenter),
                        p.fontMetrics().elidedText(s, Qt.ElideRight, max(1, int(col - 2 * mm))))
 
