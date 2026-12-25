@@ -299,6 +299,7 @@ class MainWindow(QMainWindow):
             if family != "Raster":
                 m = self.menuBar().addMenu(family)
             if family == "Görüntü":
+                act(m, "Uydu görüntüsü bul…", self.open_satellite, "Ctrl+Shift+U")
                 act(m, "Drone fotoğraflarını işle…", lambda: droneui.open_dialog(self))
                 act(m, "Coğrafi referansla…", self.georeference)
                 act(m, "Hazır model kütüphanesi…", lambda: zooui.open_library(self))
@@ -330,6 +331,7 @@ class MainWindow(QMainWindow):
         act(m, "Haritayı sil", self.delete_map)
         m.addSeparator()
         act(m, "Harita koordinat sistemi…", self.choose_map_crs)
+        act(m, "Kaydırmalı karşılaştırma…", self.compare, "Ctrl+Shift+Y")
         full = act(m, "Tümünü göster", self.zoom_all, "Ctrl+0")
         m = self.menuBar().addMenu("Paylaş")
         s = self.share
@@ -473,6 +475,37 @@ class MainWindow(QMainWindow):
         if layer is None or not len(layer.gdf):
             return self.error("Katmanda kayıt yok.") if layer is not None else None
         return self._tool_window(lambda: ChartWindow(self, layer))
+
+    def open_satellite(self):
+        from .catalogui import SatelliteWindow
+        old = next((w for w in self.model_windows if isinstance(w, SatelliteWindow) and w.isVisible()), None)
+        if old:
+            old.fill_areas()
+            return old.raise_()
+        return self._tool_window(lambda: SatelliteWindow(self))
+
+    def compare(self):
+        """İki katman arasında sürüklenen perde; açıksa kapatır."""
+        if self.canvas.swipe:
+            self.canvas.set_swipe(None)
+            return self.message.setText("Karşılaştırma kapandı")
+        pool = [l for l in self.layers if l.kind != "table"]
+        pool = [l for l in pool if l.raster] + [l for l in pool if not l.raster]
+        if len(pool) < 2:
+            return self.error("Karşılaştırmak için haritada en az iki katman olmalı.")
+        dlg = FormDialog(self, "Kaydırmalı karşılaştırma", [("left", "Solda", "choice", [(l.name, l) for l in pool]), ("right", "Sağda", "choice", [(l.name, l) for l in pool])],
+                         "Haritadaki perdeyi sürükleyerek iki katmanı karşılaştır. Kapatmak için aynı menüye yeniden bas.", "Karşılaştır")
+        dlg.widgets["right"].setCurrentIndex(1)
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        v = dlg.values()
+        if v["left"] is v["right"]:
+            return self.error("İki farklı katman seç.")
+        for l in v.values():
+            l.visible = True
+        self.sync()
+        self.canvas.set_swipe((v["left"], v["right"]))
+        return self.message.setText("Perdeyi sürükle. Kapatmak için Harita > Kaydırmalı karşılaştırma")
 
     def open_scene(self):
         """Haritanın görünümünü 3B pencerede açar; açık pencere varsa onu öne getirir."""
@@ -1549,7 +1582,7 @@ class MainWindow(QMainWindow):
         return str(Path(self.project_path).parent if self.project_path else Path.home())
 
     def run_tool(self, key, preset=None):
-        model = {"image_land": "arazi", "image_trees": "agac", "image_cars": "arac", "image_buildings": "bina", "image_outline": "sinir"}.get(key)
+        model = {"image_land": "arazi", "image_trees": "agac", "image_cars": "arac", "image_buildings": "bina", "image_outline": "sinir", "image_fields": "tarla"}.get(key)
         if model and not zoo.ready(model):
             return zooui.need(self, model, lambda: self.run_tool(key, preset))
         try:
@@ -1591,6 +1624,8 @@ class MainWindow(QMainWindow):
             self.log.add({**entry, "seconds": time.monotonic() - start, "outputs": [l.name for l in layers]})
             self.add_layers(layers)
             self.flow.tool_ran(key)
+            if key == "image_series" and layers:
+                self.chart_series(layers[0])
             if not layers:
                 self.message.setText(f"{tool.title} bitti")
 
@@ -1608,6 +1643,13 @@ class MainWindow(QMainWindow):
             finally:
                 core.progress[0] = lambda text: None
         return self.run(f"{tool.title} çalışıyor…", work, done, fail, cancel=stop.set if stop else None)
+
+    def chart_series(self, layer):
+        """İndeks tablosunu zaman çizgisi olarak açar."""
+        from .chartui import ChartWindow
+        win = self._tool_window(lambda: ChartWindow(self, layer))
+        if win:
+            win.preset("line", time="tarih", step="Hafta", how="mean", value="düzgün", split="yer" if layer.gdf["yer"].nunique() > 1 else None)
 
     def show_flow(self):
         dock = self.docks["İş akışı"]

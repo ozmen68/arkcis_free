@@ -19,13 +19,22 @@ class _DrawSignals(QObject):
 class _Draw(QRunnable):
     """Haritayı arka planda çizer; arayüz bu sırada donmaz."""
 
-    def __init__(self, number, layers, crs, ext, size, ratio):
+    def __init__(self, number, layers, crs, ext, size, ratio, other=None):
         super().__init__()
-        self.args, self.signals = (number, layers, crs, ext, size, ratio), _DrawSignals()
+        self.args, self.other, self.signals = (number, layers, crs, ext, size, ratio), other, _DrawSignals()
         self.setAutoDelete(False)
 
     def run(self):
-        number, layers, crs, ext, (w, h), ratio = self.args
+        number, layers, crs, ext, size, ratio = self.args
+        img, errors = self._paint(layers, crs, ext, size, ratio)
+        if self.other is not None:                  # kaydırmalı karşılaştırmanın sağ yanı
+            second, more = self._paint(self.other, crs, ext, size, ratio)
+            img, errors = (img, second), [*errors, *(e for e in more if e not in errors)]
+        self.signals.done.emit(number, img, ext, errors)
+
+    @staticmethod
+    def _paint(layers, crs, ext, size, ratio):
+        w, h = size
         img = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
         img.fill(QColor("#ffffff"))
         p = QPainter(img)
@@ -34,7 +43,7 @@ class _Draw(QRunnable):
         except Exception as exc:
             errors = [str(exc)]
         p.end()
-        self.signals.done.emit(number, img, ext, errors)
+        return img, errors
 
 
 class MapCanvas(QWidget):
@@ -61,7 +70,8 @@ class MapCanvas(QWidget):
         self.layers, self.crs = [], None
         self.centre, self.res = (0.0, 0.0), 1.0
         self.mode = "pan"
-        self._img = self._img_view = None
+        self._img = self._img_view = self._img2 = None
+        self.swipe, self.curtain, self._pull = None, .5, False      # karşılaştırılan (sol, sağ) katmanlar ve perdenin yeri
         self._drag = self._box = self._drag_from = None
         self._line = []
         self.snapper = None      # (x, y, tolerans) -> (x, y) ya da None
@@ -82,15 +92,28 @@ class MapCanvas(QWidget):
         self.setMinimumSize(320, 240)
         self.set_mode("pan")
 
+    def _cursor_of(self):
+        return {"pan": Qt.OpenHandCursor, "identify": Qt.WhatsThisCursor}.get(self.mode, Qt.CrossCursor)
+
     def set_mode(self, mode):
         self.mode = mode
         self._line, self._box = [], None
         self._grab = self._hover = self._cursor = self._snap = None
         if mode != "vertex":
             self.set_handles(None)
-        self.setCursor({"pan": Qt.OpenHandCursor, "identify": Qt.WhatsThisCursor}.get(mode, Qt.CrossCursor))
+        self.setCursor(self._cursor_of())
         self.update()
         self.modeChanged.emit(mode)
+
+    def set_swipe(self, pair):
+        """İki katmanı perdeyle karşılaştırır; None kapatır."""
+        self.swipe, self.curtain, self._pull = pair, .5, False
+        if pair is None:
+            self._img2 = None
+        self.refresh()
+
+    def _on_curtain(self, pos):
+        return self.swipe is not None and abs(pos.x() - self.curtain * self.width()) <= 9
 
     def set_track(self, lines, stops):
         self.track, self.stops = list(lines or []), list(stops)
@@ -185,13 +208,17 @@ class MapCanvas(QWidget):
         ratio = self.devicePixelRatioF()
         self._number += 1
         size = (round(self.width() * ratio), round(self.height() * ratio))
-        self._job = _Draw(self._number, [l.snapshot() for l in self.layers], self.crs, self.extent(), size, ratio)
+        if self.swipe and not all(any(l is s for l in self.layers) for s in self.swipe):
+            self.swipe = self._img2 = None
+        sides = [[l.snapshot() for l in self.layers if l is not hide] for hide in ((self.swipe[1], self.swipe[0]) if self.swipe else (None,))]
+        self._job = _Draw(self._number, sides[0], self.crs, self.extent(), size, ratio, *sides[1:])
         self._job.signals.done.connect(self._drawn, Qt.QueuedConnection)
         self._pool.start(self._job)
 
     def _drawn(self, _number, img, ext, errors):
         self._job = None
-        self._img, self._img_view = img, ext
+        self._img, self._img2 = img if isinstance(img, tuple) else (img, None)
+        self._img_view = ext
         self.update()
         if errors:
             self.failed.emit("; ".join(errors))
@@ -228,7 +255,10 @@ class MapCanvas(QWidget):
         if self._img:
             a = self.to_screen(self._img_view[0], self._img_view[3])
             b = self.to_screen(self._img_view[2], self._img_view[1])
-            p.drawImage(QRect(a.toPoint(), QPoint(round(b.x()) - 1, round(b.y()) - 1)), self._img)
+            where = QRect(a.toPoint(), QPoint(round(b.x()) - 1, round(b.y()) - 1))
+            p.drawImage(where, self._img)
+            if self._img2 is not None and self.swipe:
+                self._paint_curtain(p, where)
         render.draw_attribution(p, self.layers, self.width(), self.height())
         if not self.layers:
             p.setPen(QColor("#5b6675"))
@@ -272,6 +302,39 @@ class MapCanvas(QWidget):
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(self.to_screen(*self._snap), 7, 7)
 
+    def _paint_curtain(self, p, where):
+        x = round(self.curtain * self.width())
+        p.save()
+        p.setClipRect(QRect(x, 0, self.width() - x, self.height()))
+        p.drawImage(where, self._img2)
+        p.restore()
+        for colour, width in (("#1c2430", 5), ("#ffffff", 3)):
+            p.setPen(QPen(QColor(colour), width))
+            p.drawLine(x, 0, x, self.height())
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        y = self.height() // 2
+        p.setPen(QPen(QColor("#1c2430"), 1.5))
+        p.setBrush(QColor("#ffffff"))
+        p.drawEllipse(QPoint(x, y), 13, 13)
+        p.setBrush(QColor("#1c2430"))
+        for side in (-1, 1):
+            p.drawPolygon(QPolygonF([QPointF(x + side * 9, y), QPointF(x + side * 4, y - 5), QPointF(x + side * 4, y + 5)]))
+        fm = p.fontMetrics()
+        for layer, right in zip(self.swipe, (False, True)):
+            room = (self.width() - x if right else x) - 24
+            text = fm.elidedText(layer.name, Qt.ElideRight, max(0, room - 12))
+            if room > 50:
+                w = fm.horizontalAdvance(text) + 12
+                box = QRectF(x + 12 if right else x - 12 - w, 8, w, fm.height() + 6)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(255, 255, 255, 225))
+                p.drawRoundedRect(box, 4, 4)
+                p.setPen(QColor("#1c2430"))
+                p.drawText(box, Qt.AlignCenter, text)
+        p.restore()
+        p.setBrush(Qt.NoBrush)
+
     def _paint_preview(self, p):
         if self.preview is not None:
             path = QPainterPath()
@@ -301,7 +364,9 @@ class MapCanvas(QWidget):
 
     def mousePressEvent(self, e):
         pos = e.position()
-        if e.button() == Qt.MiddleButton or (e.button() == Qt.LeftButton and self.mode == "pan"):
+        if e.button() == Qt.LeftButton and self._on_curtain(pos):
+            self._pull = True
+        elif e.button() == Qt.MiddleButton or (e.button() == Qt.LeftButton and self.mode == "pan"):
             self._drag = (pos, self.centre)
             self.setCursor(Qt.ClosedHandCursor)
         elif e.button() == Qt.LeftButton and self.mode in ("select", "zoom"):
@@ -334,6 +399,12 @@ class MapCanvas(QWidget):
     def mouseMoveEvent(self, e):
         pos = e.position()
         self.moved.emit(self.to_map(pos))
+        if self._pull:
+            self.curtain = min(.99, max(.01, pos.x() / max(1, self.width())))
+            self.update()
+            return
+        if self.swipe is not None and not e.buttons():
+            self.setCursor(Qt.SplitHCursor if self._on_curtain(pos) else self._cursor_of())
         if self._drag:
             start, c = self._drag
             self.centre = (c[0] - (pos.x() - start.x()) * self.res, c[1] + (pos.y() - start.y()) * self.res)
@@ -361,10 +432,11 @@ class MapCanvas(QWidget):
             self.update()
 
     def mouseReleaseEvent(self, e):
-        if self._drag:
+        if self._pull:
+            self._pull = False
+        elif self._drag:
             self._drag = None
-            mode = self.mode
-            self.setCursor({"pan": Qt.OpenHandCursor, "identify": Qt.WhatsThisCursor}.get(mode, Qt.CrossCursor))
+            self.setCursor(self._cursor_of())
             self.refresh()
         elif self._box:
             box, self._box = self._box.normalized(), None

@@ -2,9 +2,10 @@
 import re
 from pathlib import Path
 
+import geopandas as gpd
 import numpy as np
 
-from . import buildings, changes, classtools, core, deep, imagery, sar, satellite, spectra, zoo
+from . import buildings, catalog, changes, classtools, core, deep, fields, imagery, sar, satellite, spectra, zoo
 
 R = ("r", "Görüntü", "raster", None)
 
@@ -82,6 +83,17 @@ def _unmix(v, p):
     return _spectral(spectra.unmix(v["r"], p, v["v"], v["field"], v["count"]), v["r"].name + " - malzeme tayfları")
 
 
+def _series(v):
+    table, brief = catalog.series(v["v"], v["kind"], v["start"], v["end"], v["name"], v["clear"], _say)
+    return table, core.Layer(table.name + " - özet", gpd.GeoDataFrame(brief, geometry=[None] * len(brief)))
+
+
+def _mosaic(v, p):
+    area = catalog.region(v["area"])
+    days = catalog.search(area, v["start"], v["end"], v["clouds"], 5, _say)
+    return catalog.composite(days, area, p, int(v["most"]), v["cell"], report=_say)
+
+
 def _say(text):
     core.progress[0](text)
 
@@ -104,6 +116,8 @@ def _spectral(result, name):
 
 _META = ("scene", "Sahnenin metaveri dosyası", "open", "Landsat (*_MTL.txt) ya da Sentinel-2 (MTD_MSIL*.xml) (*.txt *.xml)")
 _SAR = ("r", "Radar görüntüsü", "raster", None)
+_START, _END = ("start", "Başlangıç tarihi", "text", "01.06.2025"), ("end", "Bitiş tarihi", "text", "31.08.2025")
+_AREA = ("area", "Çalışma alanı", "polygons", None)
 _BANDS = [("blue", "Mavi bant no", "number", 1), ("green", "Yeşil bant no", "number", 2), ("red", "Kırmızı bant no", "number", 3),
           ("nir", "Yakın kızılötesi bant no", "number", 4), ("swir", "Kısa dalga kızılötesi bant no", "number", 5)]
 
@@ -138,6 +152,18 @@ TOOLS = {
                  [("r", "Örnek alınacak görüntü", "raster", None), ("after", "Uydurulacak görüntü", "raster", None)], lambda v, p: changes.equalize(v["r"], v["after"], p), "esit", None),
     "trend": ("Değişim", "Zaman serisi eğilimi", "Dört ya da daha çok tarihte her pikselin artış ya da azalış eğilimini bulur (Mann-Kendall ve Sen eğimi). Listeyi eskiden yeniye sırala.",
               [("list", "Tarihler (eskiden yeniye)", "rasters", None), ("strict", "Anlamlılık (%)", "number", 95.0)], lambda v, p: changes.trend(v["list"], p, v["strict"]), "egilim", None),
+    "clearest": ("Uydu arşivi", "En açık günü indir (Sentinel-2)", "Tarih aralığında alanda en az bulut olan günü bulur ve internetten indirir. Günlere bakarak seçmek için Görüntü > Uydu görüntüsü bul.",
+                 [_AREA, _START, _END, ("kind", "Bantlar", "choice", _choices(catalog.KINDS)), ("mask", "Bulutlu yerleri boş bırak", "check", True), ("cell", "Hücre (m)", "number", 10.0)],
+                 lambda v, p: catalog.clearest(catalog.region(v["area"]), v["start"], v["end"], p, v["kind"], v["mask"], v["cell"], _say), "sentinel2", None),
+    "mosaic_clear": ("Uydu arşivi", "Bulutsuz görüntü (Sentinel-2)", "Tarih aralığındaki en açık günlerin bulutsuz piksellerini birleştirir. Her yerin değeri, o yerin açık günlerdeki ortancasıdır.",
+                     [_AREA, _START, _END, ("clouds", "Günde en çok bulut (%)", "number", 70.0), ("most", "En çok gün", "number", 8), ("cell", "Hücre (m)", "number", 10.0)],
+                     _mosaic, "bulutsuz", None),
+    "series": ("Uydu arşivi", "İndeks zaman grafiği (Sentinel-2)", "Her tarla ya da nokta için indeksin günlere göre değerini uydu arşivinden ölçer ve grafiğini açar. “düzgün” sütunu bulut artıklarından arındırılmış eğridir.",
+               [("v", "Tarlalar, alanlar ya da noktalar (en çok 50)", "vector", None), ("name", "Adı taşıyan alan", "field", "Sıra numarası"), ("kind", "İndeks", "choice", _choices(imagery.INDICES)),
+                ("start", "Başlangıç tarihi", "text", "01.01.2025"), ("end", "Bitiş tarihi", "text", "31.12.2025"), ("clear", "Nesnenin en az açık kısmı (%)", "number", 70.0)],
+               lambda v, p: _series(v), None, None),
+    "fields": ("Uydu arşivi", "Hazır model: tarla sınırlarını çıkar", "Yalnızca alan ve yıl ister; yılın dört mevsimlik görüntüsünü arşivden kendisi alır ve tarlaları tek tek çizer (Fields of The World). Sonuç kadastro sınırı değildir.",
+               [_AREA, ("year", "Yıl", "number", 2025), ("least", "En küçük tarla (m²)", "number", 1000.0)], lambda v, p: fields.find(v["area"], v["year"], v["least"], _say), None, None),
     "reflectance": ("Uydu hazırlama", "Atmosferik düzeltme (Landsat, Sentinel-2)", "İndirilen sahneyi tek dosyada yüzey yansımasına (0-1) çevirir; bulut ve gölgeyi boş bırakır. "
                     "Yüzey yansıması ürünlerinde (Landsat L2SP, Sentinel-2 L2A) yalnızca katsayılar uygulanır.",
                     [_META, ("method", "Yöntem", "choice", _choices(satellite.METHODS)), ("mask", "Bulut ve gölge", "choice", [("boş bırak", True), ("olduğu gibi bırak", False)]),

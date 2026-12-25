@@ -464,6 +464,15 @@ class ChartWindow(QMainWindow):
         self._quiet = False
         self.draw()
 
+    def preset(self, kind, **picked):
+        self._quiet = True
+        self.kind.setCurrentIndex(self.kind.findData(kind))
+        for k, v in picked.items():
+            i = self.w[k].findText(v) if k == "step" else self.w[k].findData(v)
+            self.w[k].setCurrentIndex(max(0, i))
+        self._quiet = False
+        self.draw()
+
     def closeEvent(self, e):
         self.host.canvas.refreshed.disconnect(self.wait.start)
         self.wait.stop()

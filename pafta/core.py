@@ -584,6 +584,8 @@ def open_raster(path) -> Layer:
     names = [str(d or "").lower() for d in described]
     if len(names) > 2 and all(sum(n.startswith(c) for n in names) == 1 for c in ("kırmızı", "yeşil", "mavi")):     # doğal renk
         layer.raster_stretch([next(i for i, n in enumerate(names, 1) if n.startswith(c)) for c in ("kırmızı", "yeşil", "mavi")])
+    with rasterio.open(path) as src:
+        layer.attribution = src.tags().get("KAYNAK", "")
     layer.raster_stretch()  # her çizimde yeniden hesaplanmasın
     return layer
 

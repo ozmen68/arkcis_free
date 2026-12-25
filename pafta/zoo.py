@@ -20,6 +20,7 @@ HUB = "https://huggingface.co"
 OWN = "https://github.com"      # kendi eğittiğimiz modeller: uygulamanın deposunda ayrı bir dal
 OUTLINE = "sınır"
 BUILDING = "bina"
+FIELD = "tarla"
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,10 @@ ALL = {e.id: e for e in (
           "10-15 cm hücreli, tepeden çekilmiş renkli görüntüyle ve Kıbrıs ile İspanya yollarında eğitildi. 30 cm ve daha kaba görüntüde kullanma; ağır taşıt az örnekle öğrenildi: otomobille ve çatı üstü cihazlarla karışabilir.",
           "CC BY 4.0 (kaynak gösterilir)", "Pafta. Veri: Makrigiorgis, Kolios, Kyrkou (Kıbrıs Üniversitesi, KIOS); Puertas, De-Las-Heras, Sánchez-Soriano (İspanya). Başlangıç ağırlıkları: IGN FLAIR",
           "ozmen68/arkcis_free", "fdc913e7fef38a2ae02912858663018c61905a24", "arac.pt", "fcee1266f4da934e0659f4a7bde3389141c5287653a57956732446e69fdb4e85", 48_967_291, ("model.onnx", "model.egitim"), hub=OWN),
+    Entry("tarla", "Tarla sınırı (Fields of The World)", FIELD, "Bir yılın dört mevsimlik Sentinel-2 görüntüsünden tarlaları tek tek çizer. Görüntüleri kendisi arayıp indirir; senden yalnızca alan ve yıl ister.",
+          "Uydu hücresi 10 m olduğu için birkaç dekardan küçük ve şerit gibi dar parseller birleşebilir. Yapanların denemesinde tarlaların yaklaşık yarısı tek tek doğru ayrıldı; sonuç kadastro sınırı değildir.",
+          "CC BY 4.0 (kaynak gösterilir)", "Fields of The World, FTW-Q", "fieldsoftheworld/ftw-q", "fc182b29879d5bcf20dc4e28cb758731817fbf3f", "ftw-q-unet-efb3.onnx",
+          "d14285f91870a79833aac3529650f385afec605ed415acdf2227a02a0a88d036", 51_037_786),
     Entry("sinir", "Tıklayarak sınır (SAM 2.1)", OUTLINE, "Tıkladığın bina, tarla, otopark ya da ağacın sınırını kendiliğinden çizer. Kutu ve nokta katmanlarını gerçek sınıra da çevirir.",
           "Nesnenin ne olduğunu söylemez, yalnızca sınırını çizer.", "Apache 2.0", "Meta AI, SAM 2.1; ONNX: vietanhdev", "vietanhdev/segment-anything-2.1-onnx-models",
           "6a3ac868340a3196a349050a6efae22a5acc0330", "sam2.1_hiera_tiny_20260221.zip", "c602cb3f6fd297312a415f885f0df3f0eef9fbb334b069c9d30e828f2ae7c69a", 116_507_723,
@@ -148,7 +153,7 @@ def install(key, report=lambda t: None, source=None):
             if hashlib.sha256(raw.read_bytes()).hexdigest() != e.sha256:
                 raise PaftaError("Bu dosya beklenen model dosyası değil.")
         report(f"{e.title} hazırlanıyor")
-        {"arazi": _land, "agac": _tree, "arac": _car, "sinir": _outline, "bina": _copy}[key](raw, work, e)
+        {"arazi": _land, "agac": _tree, "arac": _car, "sinir": _outline, "bina": _copy, "tarla": _copy}[key](raw, work, e)
         raw.unlink()
         (work / "bilgi.json").write_text(json.dumps({"sha256": e.sha256, "ad": e.title, "lisans": e.licence, "kaynak": e.page, "yapan": e.credit}, ensure_ascii=False, indent=1), "utf-8")
         remove(key)
