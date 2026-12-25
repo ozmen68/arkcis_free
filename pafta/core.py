@@ -64,7 +64,7 @@ class Layer:
     _next = 0
     STYLE = ("name", "color", "width", "size", "opacity", "visible", "label_field", "cat_field", "cats", "grad",
              "fill", "pattern", "line_style", "marker", "label_expr", "label_size", "label_color",
-             "min_scale", "max_scale", "raster_ramp", "raster_reverse", "attribution", "stretch", "raster_classes", "time_field")
+             "min_scale", "max_scale", "raster_ramp", "raster_reverse", "attribution", "stretch", "raster_classes", "time_field", "filter")
 
     def __init__(self, name, gdf=None, path=None, sublayer=None, raster=None, geom_type=None,
                  online=False, attribution=""):
@@ -92,6 +92,8 @@ class Layer:
         self.rules = None  # gdb.Rules: değer listeleri ve alt türler
         self.fids = None   # veritabanındaki kayıt numaraları; yeni nesnede -1
         self.geom_type = geom_type  # boş katmanda da türü bilmek için: Point, LineString, Polygon
+        self.filter = ""            # katman süzgeci: yalnızca koşula uyan kayıtlar görünür ve işlenir
+        self._passed = None
         self.time_field = None      # zaman çubuğunun izlediği alan
         self.window = self._masked = self._times = None     # (başlangıç ya da None, bitiş): yalnızca bu aralık görünür
         self.set_data(gdf)
@@ -154,16 +156,61 @@ class Layer:
     def geoms(self, crs):
         """Harita koordinat sistemindeki geometriler ve uzamsal dizin."""
         key = crs.to_wkt() if crs else None
-        if self.window is None or self.time_field not in self.gdf.columns:
+        shown = self.shown()
+        if shown is None:
             return self._geoms(crs, key)
         hit = self._masked
-        if hit is None or hit[0] != (self.window, self.time_field, key) or hit[1] is not self._cache:
-            off = ~self.in_window()
+        state = (self.window, self.time_field, self.filter, id(self.gdf), key)
+        if hit is None or hit[0] != state or hit[1] is not self._cache:
+            off = ~shown
             arr, _, bounds = self._geoms(crs, key)
             arr, bounds = arr.copy(), bounds.copy()
             arr[off], bounds[off] = None, np.nan
-            hit = self._masked = ((self.window, self.time_field, key), self._cache, (arr, shapely.STRtree(arr), bounds))
+            hit = self._masked = (state, self._cache, (arr, shapely.STRtree(arr), bounds))
         return hit[2]
+
+    def shown(self):
+        """Zaman çubuğunun ve süzgecin bıraktığı satırlar; ikisi de yoksa None."""
+        mask = self.passed()
+        if self.window is not None and self.time_field in self.gdf.columns:
+            mask = self.in_window() if mask is None else mask & self.in_window()
+        return mask
+
+    def passed(self):
+        """Süzgece uyan satırlar; süzgeç yoksa None. Alanı silinmiş süzgeç hiçbir şeyi gizlemez."""
+        if not self.filter or self.gdf is None:
+            return None
+        hit = self._passed
+        if hit is None or hit[0] is not self.gdf or hit[1] != self.filter:
+            from .edit import condition
+            try:
+                mask = condition(self.gdf, self.filter)
+            except PaftaError:
+                mask = None
+            hit = self._passed = (self.gdf, self.filter, mask)
+        return hit[2]
+
+    def filtered(self):
+        """Süzgeç varsa yalnızca uyan kayıtları taşıyan bağımsız kopya, yoksa kendisi. Araçlar ve paylaşım bunu kullanır."""
+        mask = self.passed()
+        if mask is None:
+            return self
+        twin = copy.copy(self)
+        twin.gdf, twin.selected, twin._cache = self.gdf[mask].reset_index(drop=True), self.selected[mask], {}
+        twin.fids = None if self.fids is None else np.asarray(self.fids)[mask]
+        twin.filter, twin._masked, twin._passed, twin._times, twin.history = "", None, None, None, None
+        return twin
+
+    def set_filter(self, text):
+        """Süzgeci denetleyip uygular; gizlenen kayıtların seçimi kalkar."""
+        from .edit import condition
+        text = text.strip()
+        if text and self.gdf is not None:
+            condition(self.gdf, text)
+        self.filter = text
+        mask = self.passed()
+        if mask is not None:
+            self.selected = self.selected & mask
 
     def when(self):
         """Zaman alanı tarih olarak; veri değişene kadar saklanır."""
@@ -359,8 +406,11 @@ class Layer:
         self._cache = cache  # geometri değişmedi
 
     def subset(self):
-        """Seçim varsa yalnızca seçili nesneler, yoksa tümü."""
-        return self.gdf[self.selected] if self.selected.any() else self.gdf
+        """Seçim varsa yalnızca seçili nesneler, yoksa süzgece uyanların tümü."""
+        mask = self.passed()
+        if self.selected.any():
+            return self.gdf[self.selected if mask is None else self.selected & mask]
+        return self.gdf if mask is None else self.gdf[mask]
 
 
 def fmt(v, digits=2):

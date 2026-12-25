@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QF
                                QScrollArea, QTabBar, QTextBrowser, QToolBar, QVBoxLayout, QWidget)
 from html import escape
 
+from PySide6.QtWidgets import QLineEdit, QSizePolicy
+
 from . import __version__, core, edit, gdb, imagery, online, osm, postgis, render, topology
 from . import layout as lay
 from . import model as mdl
@@ -26,6 +28,7 @@ from . import raster, script, tools
 from .georefui import GeorefWindow
 from .layoutui import LayoutWindow
 from .modelui import ModelWindow
+from . import geocode, places, recovery
 from . import deepui, droneui, engine, zoo, zooui
 from .shareui import FlowPanel, Sharing
 from .timeui import TimeBar
@@ -92,6 +95,7 @@ class MainWindow(QMainWindow):
         if "PAFTA_GPU" not in os.environ:
             engine.wanted = self.settings.value("ekran_karti", "1") != "0"
         self.plugin_folder, self.plugin_state = plugin_folder(), {}
+        self.marks, self.changes, self.autosave, self.recovered = [], 0, None, None      # yer imleri, değişiklik sayacı, otomatik kayıt
         self.target = None  # köşeleri düzenlenen (katman, satır)
         self.snap_on = True
         self.resize(1320, 820)
@@ -235,6 +239,7 @@ class MainWindow(QMainWindow):
         act(m, "Görünüm…", self.edit_style)
         tab = act(m, "Öznitelik tablosu", lambda: self.docks["Öznitelik tablosu"].setVisible(
             not self.docks["Öznitelik tablosu"].isVisible()), "F6")
+        act(m, "Süzgeç…", self.edit_filter, "Ctrl+Shift+F")
         act(m, "Koordinat sistemini tanımla…", self.define_crs)
         act(m, "Dışa aktar…", self.export_layer)
         act(m, "Değişiklikleri kaynağa kaydet…", self.save_source)
@@ -333,6 +338,10 @@ class MainWindow(QMainWindow):
         act(m, "Harita koordinat sistemi…", self.choose_map_crs)
         act(m, "Kaydırmalı karşılaştırma…", self.compare, "Ctrl+Shift+Y")
         full = act(m, "Tümünü göster", self.zoom_all, "Ctrl+0")
+        act(m, "Yer ara", lambda: (self.search.setFocus(), self.search.selectAll()), "Ctrl+K")
+        self.mark_menu = m.addMenu("Yer imleri")
+        self.mark_menu.aboutToShow.connect(self._fill_marks)
+        act(m, "Bu görünümü yer imlerine ekle…", self.add_mark, "Ctrl+B")
         m = self.menuBar().addMenu("Paylaş")
         s = self.share
         act(m, "Proje paketi oluştur…", s.pack)
@@ -384,6 +393,15 @@ class MainWindow(QMainWindow):
         for a, text in ((full, "Tümünü göster"), (tab, "Tablo"), (out, "Çıktı al"), (page, "Sayfa düzeni")):
             a.setIconText(text)
             bar.addAction(a)
+
+        gap = QWidget()
+        gap.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        bar.addWidget(gap)
+        self.search = QLineEdit(placeholderText="Yer, koordinat ya da kayıt ara", clearButtonEnabled=True, minimumWidth=150, maximumWidth=280)
+        self.search.setToolTip("Koordinat (39.92, 32.85), harita bağlantısı, katmanlardaki bir kayıt ya da yer adı yaz, Enter'a bas.\n"
+                               "Koordinat ya da kayıt değilse yazdığın metin OpenStreetMap'in yer arama sunucusuna gönderilir.")
+        self.search.returnPressed.connect(self.find_place)
+        bar.addWidget(self.search)
 
         self.addToolBarBreak()
         bar = self.addToolBar("Düzenleme")
@@ -1067,6 +1085,7 @@ class MainWindow(QMainWindow):
 
     def touch(self):
         self.modified = True
+        self.changes += 1
         self._title()
 
     def _touch_refresh(self):
@@ -1124,12 +1143,12 @@ class MainWindow(QMainWindow):
         self.list.blockSignals(True)
         self.list.clear()
         for layer in self.layers:
-            item = QListWidgetItem(self._icon(layer), layer.name)
+            item = QListWidgetItem(self._icon(layer), layer.name + (" (süzülmüş)" if layer.filter else ""))
             item.setFlags((item.flags() | Qt.ItemIsUserCheckable) & ~Qt.ItemIsDropEnabled)
             item.setCheckState(Qt.Checked if layer.visible else Qt.Unchecked)
             item.setData(Qt.UserRole, id(layer))
             where = str(layer.source.server) if layer.source else layer.path or ("Çevrimiçi" if layer.online else "Bellekte; projeyle birlikte kaydedilir")
-            item.setToolTip(f"{layer.geometry_name()}\n{core.crs_label(layer.crs)}\n{where}")
+            item.setToolTip(f"{layer.geometry_name()}\n{core.crs_label(layer.crs)}\n{where}" + (f"\nSüzgeç: {layer.filter}" if layer.filter else ""))
             self.list.addItem(item)
         self.list.setIconSize(QSize(18, 18))
         self.list.setCurrentRow(min(max(row, 0), len(self.layers) - 1))
@@ -1296,6 +1315,7 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         for text, fn in (("Katmana yakınlaş", self.zoom_layer), ("Görünüm…", self.edit_style),
                          ("Öznitelik tablosu", self.docks["Öznitelik tablosu"].show),
+                         ("Süzgeç…", self.edit_filter),
                          ("Grafik…", self.open_chart),
                          ("Koordinat sistemini tanımla…", self.define_crs),
                          ("Dışa aktar…", self.export_layer), ("Kaldır", self.remove_layer)):
@@ -1496,7 +1516,8 @@ class MainWindow(QMainWindow):
         layer = self.need()
         if layer:
             try:
-                layer.selected = fn(layer)
+                mask = fn(layer)
+                layer.selected = mask if layer.passed() is None else mask & layer.passed()
             except core.PaftaError as exc:
                 return self.error(str(exc))
             self.table.sync()
@@ -1839,6 +1860,121 @@ class MainWindow(QMainWindow):
             if not np.isnan(b).all():
                 self.canvas.set_extent((*np.nanmin(b[:, :2], axis=0), *np.nanmax(b[:, 2:], axis=0)), 1.3)
 
+    # --- arama ve yer imleri
+    def find_place(self):
+        """Koordinat, açık katmanlardaki kayıt ya da çevrimiçi yer adı."""
+        text = self.search.text().strip()
+        if not text:
+            return None
+        try:
+            point = places.parse_point(text, self.crs)
+            if point:
+                return self._go_point(*point)
+            found = places.in_layers(self.layers, text, self.crs)
+        except core.PaftaError as exc:
+            return self.error(str(exc))
+        if found:
+            return self._pick_place(found + [("İnternette ara…", None)])
+        return self._find_online(text)
+
+    def _go_point(self, lon, lat, text):
+        if self.crs is None:
+            self.crs = core.parse_crs(4326)
+            self.sync()
+        box, (x, y) = places.around(lon, lat, self.crs)
+        self.canvas.set_extent(box)
+        self.canvas.flash(x, y)
+        self.message.setText(text)
+
+    def _go_box(self, box, text=""):
+        if box[2] - box[0] <= 0 and box[3] - box[1] <= 0:
+            d = 200 / render.metres_per_unit(self.crs, box[1])
+            box = (box[0] - d, box[1] - d, box[2] + d, box[3] + d)
+        self.canvas.set_extent(box, 1.3)
+        self.canvas.flash((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+        self.message.setText(text)
+
+    def _pick_place(self, found):
+        if len([f for f in found if f[1] is not None]) == 1:
+            return self._go_box(found[0][1], found[0][0])
+        menu = QMenu(self)
+        for title, box in found:
+            if box is None:
+                menu.addSeparator()
+                menu.addAction(title, lambda: self._find_online(self.search.text().strip()))
+            else:
+                menu.addAction(title.replace("&", "&&")[:110], lambda b=box, t=title: self._go_box(b, t))
+        self.found_menu = menu
+        menu.popup(self.search.mapToGlobal(self.search.rect().bottomLeft()))
+        return None
+
+    def _find_online(self, text):
+        server = self.settings.value("yer_sunucusu", geocode.SERVER)
+
+        def show(hits):
+            if not hits:
+                return self.message.setText(f"“{text}” bulunamadı")
+            if self.crs is None:
+                self.crs = core.parse_crs(4326)
+                self.sync()
+            world = core.parse_crs(4326).to_wkt()
+            return self._pick_place([(t, places.extent_of({"alan": b, "crs": world}, self.crs)) for t, b in hits])
+        self.run("Yer aranıyor…", lambda: geocode.search(text, server), show)
+
+    def add_mark(self):
+        name, ok = QInputDialog.getText(self, "Yer imi ekle", "Bu görünümün adı:")
+        if ok and name.strip():
+            self.marks = [m for m in self.marks if m["ad"] != name.strip()] + [places.bookmark(name, self.canvas.extent(), self.crs)]
+            self.touch()
+            self.message.setText(f"Yer imi eklendi: {name.strip()}")
+
+    def go_mark(self, mark):
+        try:
+            self.canvas.set_extent(places.extent_of(mark, self.crs), 1.0)
+        except core.PaftaError as exc:
+            self.error(str(exc))
+
+    def drop_mark(self, mark):
+        self.marks.remove(mark)
+        self.touch()
+
+    def _fill_marks(self):
+        self.mark_menu.clear()
+        for m in self.marks:
+            self.mark_menu.addAction(m["ad"].replace("&", "&&"), lambda m=m: self.go_mark(m))
+        if self.marks:
+            gone = self.mark_menu.addMenu("Sil")
+            for m in self.marks:
+                gone.addAction(m["ad"].replace("&", "&&"), lambda m=m: self.drop_mark(m))
+        else:
+            self.mark_menu.addAction("Henüz yer imi yok").setEnabled(False)
+
+    # --- süzgeç
+    def edit_filter(self):
+        layer = self.need(vector=False)
+        if layer is None:
+            return None
+        if layer.gdf is None:
+            return self.error("Süzgeç yalnızca vektör katman ve tabloda kullanılır.")
+        dlg = FormDialog(self, f"Süzgeç: {layer.name}", [
+            ("field", "Alan", "choice", [("İfadeyi kullan", None), *[(str(f), f) for f in layer.fields]]),
+            ("op", "Koşul", "choice", [(o, o) for o in core.OPERATORS]), ("text", "Değer", "text", ""),
+            ("expr", "ya da ifade", "text", layer.filter)],
+            "Yalnızca koşula uyan kayıtlar haritada ve tabloda görünür; araçlar ve paylaşım da yalnızca onları kullanır. Veri değişmez.\n"
+            "Alan ve koşul seç ya da ifade yaz: [nüfus] > 1000 and [il] == \"Ankara\". İfade boşsa süzgeç kalkar.", "Uygula")
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        v = dlg.values()
+        try:
+            layer.set_filter(edit.condition_text(v["field"], v["op"], v["text"]) if v["field"] is not None else v["expr"])
+        except core.PaftaError as exc:
+            return self.error(str(exc))
+        self.touch()
+        self.sync()
+        mask = layer.passed()
+        self.message.setText("Süzgeç kaldırıldı" if mask is None else f"{int(mask.sum())} / {len(mask)} kayıt görünüyor")
+        return None
+
     def _show_coord(self, xy):
         if xy is None:
             return self.coord.clear()
@@ -1997,6 +2133,36 @@ class MainWindow(QMainWindow):
             return self.save_project()
         return box.clickedButton() is drop
 
+    def extra(self):
+        """Projeyle saklanan kurallar, iş akışları ve yer imleri."""
+        return self.share.state() | {"yer_imleri": self.marks}
+
+    def _fresh(self):
+        """Çalışma kaydedildi ya da bırakıldı: eski yedekler gereksiz."""
+        if self.autosave:
+            self.autosave.clear()
+        if self.recovered:
+            self.recovered.drop()
+            self.recovered = None
+
+    def start_autosave(self, root):
+        """Otomatik kaydı başlatır; yarım kalmış oturum varsa geri açmayı önerir."""
+        self.autosave = recovery.AutoSave(self, root)
+        self.autosave.failed.connect(lambda t: self.message.setText(f"Otomatik kayıt yapılamadı: {t}"))
+        found = recovery.unfinished(root, self.autosave.folder)
+        if not found:
+            return
+        box = QMessageBox(QMessageBox.Question, "Pafta", "Pafta son kullanımda düzgün kapanmamış. Kaydedilmemiş çalışma bulundu:\n\n"
+                          + "\n".join(f.text() for f in found[:5]) + "\n\nEn yenisi geri açılsın mı?", parent=self)
+        yes = box.addButton("Geri aç", QMessageBox.AcceptRole)
+        box.addButton("Daha sonra", QMessageBox.RejectRole)
+        no = box.addButton("Hepsini sil", QMessageBox.DestructiveRole)
+        box.exec()
+        for f in found[1:] if box.clickedButton() is yes else found:
+            f.drop() if box.clickedButton() is no else f.later()
+        if box.clickedButton() is yes:
+            self.open_project(str(found[0].path), found[0])
+
     def new_project(self):
         if self.ok_to_discard():
             self._close_layouts()
@@ -2005,10 +2171,12 @@ class MainWindow(QMainWindow):
             self.history.drop()
             self.log.load([])
             self.share.restore({})
+            self.marks = []
+            self._fresh()
             self._tabs()
             self.sync()
 
-    def open_project(self, path=None):
+    def open_project(self, path=None, recovered=None):
         if not self.ok_to_discard():
             return
         if not path:
@@ -2026,9 +2194,15 @@ class MainWindow(QMainWindow):
             self.history.drop()
             self.log.load(core.project_history(path))
             self.share.restore(core.project_extra(path))
+            self.marks = places.clean(core.project_extra(path).get("yer_imleri"))
             for layer in self.all_layers():
                 layer.history = self.history
-            self.project_path, self.modified = str(path), False
+            if recovered is None:
+                self.project_path, self.modified = str(path), False
+                self._fresh()
+            else:                               # yedekten: asıl dosyaya henüz yazılmadı
+                self.project_path, self.modified, self.recovered = recovered.project, True, recovered
+                self.changes += 1
             self.show_map(active, keep=False)
             if missing:
                 self.error("Açılamayan katmanlar var. Projeyi bu haliyle kaydedersen projeden çıkarılırlar:\n\n"
@@ -2047,11 +2221,12 @@ class MainWindow(QMainWindow):
             self.maps[self.map_index].view = list(map(float, self.canvas.extent()))
             first, *rest = self.maps
             core.save_project(path, first.layers, first.crs, first.view, self.layouts, first.name,
-                              [(m.name, m.layers, m.crs, m.view) for m in rest], self.map_index, self.log.entries, self.share.state())
+                              [(m.name, m.layers, m.crs, m.view) for m in rest], self.map_index, self.log.entries, self.extra())
         except (core.PaftaError, OSError) as exc:
             self.error(f"Proje kaydedilemedi.\n{exc}")
             return False
         self.project_path, self.modified = path, False
+        self._fresh()
         self._title()
         self.message.setText("Proje kaydedildi")
         return True
@@ -2061,6 +2236,9 @@ class MainWindow(QMainWindow):
             self.error("Bir işlem sürüyor. Bitince kapatabilirsin.")
             e.ignore()
         elif self.ok_to_discard():
+            self._fresh()
+            if self.autosave:
+                self.autosave.close()
             self.canvas.stop()
             self.share.stop()
             e.accept()
@@ -2378,6 +2556,7 @@ def main():
     win = MainWindow()
     win.load_plugins()
     win.show()
+    win.start_autosave(plugin_folder().with_name("kurtarma"))
     if sys.argv[1:]:
         win.open_paths(sys.argv[1:])
     return app.exec()

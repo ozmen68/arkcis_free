@@ -114,7 +114,7 @@ def _raster(layer):
 
 def build(title, layers, crs, extent, base=None, hide=(), detail=0.0):
     """Sayfanın metni. base: (adres, en büyük düzey, kaynak notu). hide: (katman adı, alan) çiftleri; bu alanlar dosyaya hiç yazılmaz."""
-    layers = [l for l in layers if not l.online and l.kind != "table"]
+    layers = [l.filtered() for l in layers if not l.online and l.kind != "table"]
     if not layers:
         raise PaftaError("Web haritası için en az bir vektör ya da raster katman gerekir.")
     if any(l.crs is None for l in layers):

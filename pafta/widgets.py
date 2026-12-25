@@ -79,6 +79,7 @@ class MapCanvas(QWidget):
         self.handles, self.links = np.empty((0, 2)), {}
         self.ghost = None        # taşınan seçimin sınırı
         self.preview, self.dots = None, []  # önerilen sınır ve tıklanan yerler
+        self.found = None                   # aranan yer, kısa süre işaretli
         self.track, self.stops = [], []     # rota paneli: çizgiler ve duraklar
         self._grab = self._hover = self._cursor = self._snap = None
         self._timer = QTimer(self, singleShot=True, interval=90)
@@ -230,6 +231,27 @@ class MapCanvas(QWidget):
     def busy(self):
         return self._job is not None or self._timer.isActive()
 
+    def flash(self, x, y):
+        """Bulunan yeri kısa süre işaretler."""
+        self.found = (x, y)
+        self.update()
+        QTimer.singleShot(6000, self, self._unflash)
+
+    def _unflash(self):
+        self.found = None
+        self.update()
+
+    def _paint_found(self, p):
+        c = self.to_screen(*self.found)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setBrush(Qt.NoBrush)
+        for colour, width in (("#ffffff", 6), ("#d7301f", 3)):
+            p.setPen(QPen(QColor(colour), width))
+            p.drawEllipse(c, 13, 13)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#d7301f"))
+        p.drawEllipse(c, 3, 3)
+
     def stop(self):
         self._timer.stop()
         self._again = False
@@ -260,6 +282,8 @@ class MapCanvas(QWidget):
             if self._img2 is not None and self.swipe:
                 self._paint_curtain(p, where)
         render.draw_attribution(p, self.layers, self.width(), self.height())
+        if self.found:
+            self._paint_found(p)
         if not self.layers:
             p.setPen(QColor("#5b6675"))
             p.drawText(self.rect(), Qt.AlignCenter, "Başlamak için Dosya menüsünden veri aç\nya da dosyayı buraya sürükle.")
@@ -546,6 +570,8 @@ class AttributeModel(QAbstractTableModel):
                 rows = col.sort_values(ascending=asc, kind="stable").index.to_numpy()
             except TypeError:
                 rows = col.astype(str).sort_values(ascending=asc, kind="stable").index.to_numpy()
+        if self.layer.passed() is not None:
+            rows = rows[self.layer.passed()[rows]]
         if self.only_selected:
             rows = rows[self.layer.selected[rows]]
         self.rows, self.fields = rows, self.layer.fields
@@ -704,7 +730,8 @@ class AttributeTable(QWidget):
         self.selectionEdited.emit()
 
     def _count(self):
-        self.info.setText(f"{self.layer.name}: {len(self.layer.gdf)} kayıt, {int(self.layer.selected.sum())} seçili. "
+        seen = "" if self.layer.passed() is None else f"{int(self.layer.passed().sum())} / "
+        self.info.setText(f"{self.layer.name}: {seen}{len(self.layer.gdf)} kayıt{' (süzülmüş)' if seen else ''}, {int(self.layer.selected.sum())} seçili. "
                           "Değiştirmek için hücreye çift tıkla.")
 
 

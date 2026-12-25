@@ -249,6 +249,30 @@ def nearest_address(points, locator, limit):
 _gate, _last = threading.Lock(), [0.0]
 
 
+SERVER = "https://nominatim.openstreetmap.org"
+
+
+def search(text, server=SERVER, most=8, gap=1.0):
+    """Tek bir yer adını arar: [(ad, (batı, güney, doğu, kuzey))]. Yalnızca kullanıcı Enter'a basınca çağrılır."""
+    if not server.startswith(("https://", "http://")):
+        raise PaftaError("Sunucu adresi https:// ile başlamalı.")
+    url = f"{server.rstrip('/')}/search?" + urllib.parse.urlencode({"q": text, "format": "jsonv2", "limit": most, "accept-language": "tr"})
+    with _gate:
+        time.sleep(max(0.0, _last[0] + gap - time.monotonic()))
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": f"Pafta/{__version__}"}), timeout=20) as r:
+                hits = json.load(r)
+            out = []
+            for h in hits:
+                s, n, w, e = map(float, h["boundingbox"])
+                out.append((str(h.get("display_name", text)), (w, s, e, n)))
+            return out
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise PaftaError(f"Yer arama sunucusuna ulaşılamadı: {exc}") from exc
+        finally:
+            _last[0] = time.monotonic()
+
+
 def online(table, fields, server, most=200, gap=1.0):
     """Nominatim uyumlu sunucu. OSM'nin genel sunucusu saniyede tek istek ister; adres başına en az `gap` saniye beklenir."""
     fields = [f for f in fields if f]

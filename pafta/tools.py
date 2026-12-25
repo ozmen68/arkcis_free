@@ -205,6 +205,8 @@ def check(tool, values):
                     raise PaftaError(f"{where} seçilmedi.")
             elif not isinstance(v, Layer) or not fits(v, kind):
                 raise PaftaError(f"{where} bir {WHAT[kind]} katmanı olmalı.")
+            else:
+                v = v.filtered()
         elif kind == "rasters":
             v = list(v or [])
             if len(v) < 2 or not all(isinstance(x, Layer) and fits(x, "raster") for x in v):

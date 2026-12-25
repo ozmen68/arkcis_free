@@ -506,8 +506,8 @@ class ChartWindow(QMainWindow):
     def rows(self):
         """Grafiğe giren satırlar: zaman çubuğu her zaman, görünüm ve seçim istenirse."""
         ok = np.ones(len(self.layer.gdf), bool)
-        if self.layer.window is not None and self.layer.time_field in self.layer.gdf.columns:
-            ok &= self.layer.in_window()
+        if self.layer.shown() is not None:
+            ok &= self.layer.shown()
         if self.only_picked.isChecked():
             ok &= self.layer.selected
         if self.only_seen.isChecked() and self.layer.kind == "vector" and self.host.crs is not None:
@@ -519,7 +519,7 @@ class ChartWindow(QMainWindow):
     def _state(self):
         view = tuple(self.host.canvas.extent()) if self.only_seen.isChecked() else None
         picked = self.layer.selected.tobytes() if self.only_picked.isChecked() else None
-        return id(self.layer.gdf), self.layer.window, view, picked
+        return id(self.layer.gdf), self.layer.window, self.layer.filter, view, picked
 
     def follow(self):
         """Harita değişince: veri aynıysa yalnızca seçim boyanır."""

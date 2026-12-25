@@ -51,7 +51,7 @@ class Publisher:
                 continue
             if l.crs is None:
                 raise PaftaError(f"{l.name}: koordinat sistemi tanımsız.")
-            twin = l.snapshot()
+            twin = l.filtered().snapshot()
             twin.visible, twin._cache, twin.window = True, {}, None
             if twin.gdf is not None:
                 twin.gdf = twin.gdf.copy()

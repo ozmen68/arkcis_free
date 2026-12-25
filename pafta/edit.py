@@ -17,7 +17,7 @@ import shapely
 from pyproj import Transformer
 from shapely.ops import split as _split
 
-from .core import PaftaError, Layer, add_measures, to_float, export, open_vector, source_stamp
+from .core import PaftaError, Layer, add_measures, attribute_mask, to_float, export, open_vector, source_stamp
 from .core import _rules as core_rules
 
 
@@ -351,6 +351,8 @@ def delete_field(layer, name):
         layer.label_field = None
     if layer.cat_field == name:
         layer.categorize(None)
+    if f"[{name}]" in layer.filter:
+        layer.filter = ""
     if layer.grad and layer.grad["field"] == name:
         layer.grad = None
 
@@ -417,6 +419,7 @@ def evaluate(gdf, text):
              "yuvarla": lambda a, n=0: number(a).round(int(n)),
              "büyük": lambda a: series(a).map(upper, na_action="ignore"),
              "küçük": lambda a: series(a).map(lower, na_action="ignore"),
+             "uyar": lambda a, op, text="": pd.Series(attribute_mask(pd.DataFrame({"a": series(a)}), "a", op, text), index=gdf.index),
              "metin": as_text, "sayı": number, "eğer": when,
              "boşsa": lambda a, b: series(a).where(series(a).notna(), series(b))}
 
@@ -461,9 +464,26 @@ def evaluate(gdf, text):
         raise PaftaError(f"İfade hesaplanamadı: {exc}") from exc
 
 
+def condition(gdf, text):
+    """Koşul ifadesi: satır başına doğru ya da yanlış."""
+    got = evaluate(gdf, text)
+    if len(got) and not pd.api.types.is_bool_dtype(got.dtype):
+        raise PaftaError("Koşul doğru ya da yanlış sonuç vermeli. Örnek: [nüfus] > 1000 and [il] == \"Ankara\"")
+    return got.fillna(False).to_numpy(bool)
+
+
+def condition_text(field, op, text):
+    """Formda seçilen koşulun ifadesi."""
+    if "]" in str(field):
+        raise PaftaError("Adında ] olan alan süzgeçte kullanılamaz.")
+    return f"uyar([{field}], {op!r}, {str(text)!r})"
+
+
 def calculate(layer, field, text):
     """Seçim varsa yalnızca seçili satırları doldurur."""
     sel = layer.selected if layer.selected.any() else np.ones(len(layer.gdf), bool)
+    if layer.passed() is not None:
+        sel = sel & layer.passed()
     part = layer.gdf[sel]
     values = evaluate(part, text)
     col = layer.gdf[field]
