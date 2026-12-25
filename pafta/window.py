@@ -28,10 +28,10 @@ from . import raster, script, tools
 from .georefui import GeorefWindow
 from .layoutui import LayoutWindow
 from .modelui import ModelWindow
-from . import catalog, geocode, places, recovery
+from . import catalog, climate, geocode, places, recovery
 from . import deepui, droneui, engine, zoo, zooui
 from .shareui import FlowPanel, Sharing
-from .timeui import TimeBar
+from .timeui import TimeBar, suggest
 from .toolui import BatchDialog, History, PluginDialog, PythonPanel, Toolbox, ToolForm
 from .routeui import RoutePanel
 from .widgets import AttributeTable, DomainDialog, FormDialog, MapCanvas, StyleDialog, TopologyDialog
@@ -1346,7 +1346,7 @@ class MainWindow(QMainWindow):
 
     # --- veri açma
     def choose_files(self):
-        pats = " ".join(f"*{e}" for e in sorted((core.VECTOR_EXT | core.RASTER_EXT) - {".gdb"}))
+        pats = " ".join(f"*{e}" for e in sorted((core.VECTOR_EXT | core.RASTER_EXT | climate.EXT) - {".gdb"}))
         files, _ = QFileDialog.getOpenFileNames(self, "Veri aç", "", f"Coğrafi veri ({pats});;Tüm dosyalar (*)")
         if files:
             self.open_paths(files)
@@ -1367,6 +1367,10 @@ class MainWindow(QMainWindow):
                     return self.open_project(path)
                 if ext == ".paftapaket":
                     return self.share.unpack(path)
+                if ext in climate.EXT:
+                    if len(paths) > 1:
+                        raise core.PaftaError("İklim verisi dosyalarını tek tek aç.")
+                    return self.open_climate(path)
                 if ext in core.RASTER_EXT:
                     jobs.append((path, None, True))
                     continue
@@ -1399,6 +1403,40 @@ class MainWindow(QMainWindow):
                 self.error("\n\n".join(bad))
 
         return self.run("Veri okunuyor…", load, show)
+
+    def open_climate(self, path, values=None):
+        """NetCDF ya da GRIB: değişken seçilir, zamanlı rastere çevrilir ve zaman çubuğu açılır."""
+        def ask(found):
+            v = values
+            if v is None:
+                here = self.crs is not None and bool(self.layers)
+                dlg = FormDialog(self, "İklim ve hava verisi aç", [
+                    ("var", "Değişken", "choice", [(x.text, x) for x in found]),
+                    *([("screen", "Yalnızca ekrandaki alan", "check", False)] if here else []),
+                    ("celsius", "Kelvin değerlerini °C'ye çevir", "check", True),
+                    ("path", "Çıktı", "save", (tools.free_path(self.folder(), Path(path).stem), "GeoTIFF (*.tif)"))],
+                    "Veri, her bandı bir tarih olan GeoTIFF dosyasına çevrilir. Tarihleri zaman çubuğuyla gezebilirsin.", "Aç")
+                dlg.widgets["var"].setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+                dlg.widgets["var"].setMinimumContentsLength(48)
+                if dlg.exec() != QDialog.Accepted:
+                    return None
+                v = dlg.values()
+            var = v.get("var") or found[0]
+            area = self.canvas.extent() if v.get("screen") else None
+            crs, stop = self.crs, threading.Event()
+
+            def work():
+                climate.convert(var, v["path"], area, crs, v.get("celsius", True), deepui._reporter(self, stop))
+                layer = core.open_raster(v["path"])
+                layer.name = (var.title or var.name) + (f" ({var.level})" if var.level else "")
+                return layer
+
+            def done(layer):
+                self.add_layers([layer])
+                if layer.moments() is not None and len(layer.moments()) > 1:
+                    self.time.toggle(True)
+            return self.run("Veri çevriliyor…", work, done, cancel=stop.set)
+        return self.run("Değişkenler okunuyor…", lambda: climate.variables(path), ask)
 
     def pick_sublayers(self, name, subs):
         from PySide6.QtWidgets import QDialogButtonBox
@@ -1646,7 +1684,7 @@ class MainWindow(QMainWindow):
             self.log.add({**entry, "seconds": time.monotonic() - start, "outputs": [l.name for l in layers]})
             self.add_layers(layers)
             self.flow.tool_ran(key)
-            if key == "image_series" and layers:
+            if key in ("image_series", "raster_climate_series") and layers:
                 self.chart_series(layers[0])
             if not layers:
                 self.message.setText(f"{tool.title} bitti")
@@ -1654,7 +1692,7 @@ class MainWindow(QMainWindow):
         def fail(text):
             self.log.add({**entry, "seconds": time.monotonic() - start, "error": text})
             self.error(text)
-        stop = threading.Event() if tool.group.endswith("Derin öğrenme") else None
+        stop = threading.Event() if tool.group.endswith(("Derin öğrenme", "İklim ve hava")) else None
 
         def work():
             if stop is None:
@@ -1671,7 +1709,7 @@ class MainWindow(QMainWindow):
         from .chartui import ChartWindow
         win = self._tool_window(lambda: ChartWindow(self, layer))
         if win:
-            win.preset("line", time="tarih", step="Hafta", how="mean", value="düzgün", split="yer" if layer.gdf["yer"].nunique() > 1 else None)
+            win.preset("line", time="tarih", step="Hafta" if "düzgün" in layer.gdf else suggest(layer.gdf["tarih"].min(), layer.gdf["tarih"].max()), how="mean", value="düzgün" if "düzgün" in layer.gdf else "değer", split="yer" if layer.gdf["yer"].nunique() > 1 else None)
 
     def show_flow(self):
         dock = self.docks["İş akışı"]

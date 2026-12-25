@@ -1,7 +1,7 @@
 """Raster araçlarının tanımları: menü, form ve çalıştırma bilgisi.
 
 Alan türleri tools.py içinde açıklanır. `fn(v, path)`; path yalnızca raster üreten araçlarda verilir."""
-from . import core, heights, raster
+from . import climate, core, heights, raster
 
 R = ("r", "Raster", "raster", None)
 DEM = ("r", "Yükseklik rasteri", "raster", None)
@@ -89,6 +89,14 @@ TOOLS = {
              [("r", "Maliyet rasteri", "raster", None), ("v", "Başlangıç katmanı", "vector", None),
               ("t", "Hedef katmanı", "vector", "Hedef yok")],
              lambda v, p: raster.cost_distance(v["r"], v["v"], p, v["t"]), "maliyet", "value"),
+
+    "climate": ("İklim ve hava", "Döneme göre özetle", "Zamanlı rasterden (NetCDF ya da GRIB) her gün, ay, mevsim ya da yıl için bir harita üretir. Mevsimler aralıkta başlar: Kış 2024, Aralık 2023 - Şubat 2024'tür.",
+                [("r", "Zamanlı raster", "raster", None), ("period", "Dönem", "choice", _choices(climate.PERIODS)), ("how", "Değer", "choice", _choices(climate.HOW)),
+                 ("anomaly", "Uzun yıllar ortalamasından farkını ver", "check", False)],
+                lambda v, p: climate.summarize(v["r"], p, v["period"], v["how"], v["anomaly"], lambda t: core.progress[0](t)), "ozet", None),
+    "climate_series": ("İklim ve hava", "Yerlerin zaman serisi", "Her yerin her tarihteki değerini tabloya yazar. Tabloyu Grafik penceresinde çizgi olarak çizebilirsin; alanlarda ortalama alınır.",
+                       [("r", "Zamanlı raster", "raster", None), ("v", "Yerler", "vector", None), ("field", "Ad alanı", "field", "Sıra numarası")],
+                       lambda v, p: core.Layer(v["r"].name + " - zaman serisi", climate.series(v["r"], v["v"], v["field"], lambda t: core.progress[0](t))), None, None),
 
     "clip": ("Dönüştür", "Rasteri kes", "", [R, ("v", "Sınır katmanı", "polygons", None)],
              lambda v, p: raster.clip(v["r"], p, v["v"]), "kesik", None),

@@ -82,9 +82,9 @@ def test_partial_busy_and_bad_requests(server, tmp_path):
 def test_from_the_window(win, server, tmp_path):  # noqa: F811
     win.download_osm()
     assert "altlık" in win.errors.pop()
-    win.set_crs(core.parse_crs(3857)) if hasattr(win, "set_crs") else setattr(win, "crs", core.parse_crs(3857))
+    win.crs = core.parse_crs(3857)
     win.canvas.resize(400, 300)
-    win.canvas.set_extent((3650100, 4848000, 3653700, 4850700)) if hasattr(win.canvas, "set_extent") else win.canvas.zoom_to((3650100, 4848000, 3653700, 4850700))
+    win.canvas.set_extent((3650100, 4848000, 3653700, 4850700))
     win.download_osm({"themes": ["Yollar", "Binalar"], "own": "", "path": str(tmp_path / "w.gpkg"), "server": server.url})
     t = time.time()
     while win._job and time.time() - t < 20:

@@ -253,6 +253,11 @@ def draw_raster(p, layer, crs, ext, w, h):
     scale = min(1.0, 2400 / max(W, H))
     W, H = max(1, round(W * scale)), max(1, round(H * scale))
     bands, limits = layer.raster_stretch()
+    now = layer.moment_band()
+    if now == 0:                                    # zaman çubuğunun aralığında veri yok
+        return
+    if now:
+        bands, limits = [now], limits[:1]
     with online.env():
         if layer.online:
             out = _raster_rgba(online.dataset(layer.raster), layer, bands, limits, crs, ext, W, H)

@@ -96,6 +96,7 @@ class Layer:
         self._passed = None
         self.symbol, self._drawn = None, {}      # diagrams.py: ısı haritası, pasta, kural ve benzerleri; hesabı çizim kopyalarıyla ortak saklanır
         self.time_field = None      # zaman çubuğunun izlediği alan
+        self._moments = None
         self.window = self._masked = self._times = None     # (başlangıç ya da None, bitiş): yalnızca bu aralık görünür
         self.set_data(gdf)
 
@@ -360,6 +361,31 @@ class Layer:
                 self.stretch = (bands, out)
         return self.stretch
 
+    def moments(self):
+        """Zamanlı rasterde bantların tarihleri, değilse None."""
+        if not self.raster or self.online:
+            return None
+        if self._moments is None:
+            try:
+                with rasterio.open(self.raster) as src:
+                    text = src.tags().get("PAFTA_ZAMAN")
+                    found = np.array(json.loads(text), "datetime64[ns]") if text else ()
+                    self._moments = found if len(found) == src.count else ()
+            except (OSError, ValueError, rasterio.errors.RasterioError):
+                self._moments = ()
+        return self._moments if len(self._moments) else None
+
+    def moment_band(self):
+        """Zaman çubuğunun gösterdiği bant: aralığın son tarihi. Çubuk kapalıysa None, aralıkta veri yoksa 0."""
+        t = self.moments() if self.window is not None else None
+        if t is None:
+            return None
+        low, high = self.window
+        ok = t < np.datetime64(high)
+        if low is not None:
+            ok &= t >= np.datetime64(low)
+        return int(np.flatnonzero(ok)[-1]) + 1 if ok.any() else 0
+
     # --- öznitelik ------------------------------------------------------
     def domain(self, row, field):
         """Hücre için geçerli değer listesi ya da None."""
@@ -579,7 +605,13 @@ def raster_values(layer, x, y, crs):
         if not (0 <= col < src.width and 0 <= row < src.height):
             return []
         data = src.read(window=rasterio.windows.Window(col, row, 1, 1), masked=True)[:, 0, 0]
-        out = []
+        out, unit = [], src.tags().get("PAFTA_BIRIM", "")
+        now = layer.moment_band() or (layer.raster_stretch()[0][0] if layer.moments() is not None else None)
+        if now:                                     # zamanlı veri: yüzlerce bant yerine gösterilen tarih ve aralık
+            full = data.compressed()[np.isfinite(data.compressed())]
+            shown = "boş" if np.ma.is_masked(data[now - 1]) else f"{_number(float(data[now - 1]))} {unit}".strip()
+            return [(src.descriptions[now - 1] or f"{now}. bant", shown)] + ([(f"{len(full)} tarihte en düşük, ortalama, en yüksek", " / ".join(
+                _number(float(x)) for x in (full.min(), full.mean(), full.max())))] if len(full) > 1 else [])
         for i, v in enumerate(data):
             text = "boş" if np.ma.is_masked(v) else _number(float(v))
             if layer.raster_classes and not np.ma.is_masked(v):
@@ -626,6 +658,18 @@ def round_step(value):
     return float(max(k for k in (1, 2, 5) if k * ten <= value * (1 + 1e-9)) * ten)
 
 
+def _overall(path, most=16):
+    """Bantların tümüne uyan sınırlar; eşit aralıklı en çok `most` banttan hesaplanır."""
+    with rasterio.open(path) as src:
+        bands = sorted({int(b) for b in np.linspace(1, src.count, min(most, src.count)).round()})
+        v = src.read(bands, out_shape=(len(bands), min(256, src.height), min(256, src.width)), masked=True).compressed()
+    v = v[np.isfinite(v)]
+    if not len(v):
+        return 0.0, 1.0
+    lo, hi = np.percentile(v, [1, 99])
+    return float(lo), float(hi if hi > lo else lo + 1)
+
+
 def _positive(text):
     try:
         v = float(text)
@@ -642,7 +686,7 @@ def open_raster(path) -> Layer:
         raise PaftaError(f"Raster okunamadı: {Path(path).name}\n{exc}") from exc
     layer = Layer(Path(path).stem, path=path, raster=str(path))
     with rasterio.open(path) as src:
-        described = src.descriptions
+        described, timed = src.descriptions, src.tags().get("PAFTA_ZAMAN") is not None or src.tags().get("PAFTA_AD") is not None
         classes = src.tags(1).get("PAFTA_SINIFLAR") if src.count == 1 else None
     if classes:
         layer.raster_classes = [[float(v), str(n), str(c)] for v, n, c in json.loads(classes)]
@@ -652,6 +696,8 @@ def open_raster(path) -> Layer:
     with rasterio.open(path) as src:
         layer.attribution = src.tags().get("KAYNAK", "")
         middle = _positive(src.tags(1).get("PAFTA_SIFIR"))
+    if timed and not middle:                        # iklim verisi: bütün tarihler aynı renk ölçeğinde
+        layer.raster_ramp, layer.stretch = "Algısal", ([1], [_overall(path)])
     if middle:                                       # artı ve eksi değerli veri: rengin ortası sıfır
         layer.raster_ramp, layer.stretch = "Kırmızı-Mavi", ([1], [(-middle, middle)])
     layer.raster_stretch()  # her çizimde yeniden hesaplanmasın

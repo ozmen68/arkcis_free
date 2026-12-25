@@ -30,7 +30,7 @@ def suggest(low, high):
 class TimeBar(QWidget):
     def __init__(self, host):
         super().__init__()
-        self.host, self.edges, self._quiet = host, None, False
+        self.host, self.edges, self._quiet, self._started = host, None, False, False
         self.layer, self.field = _combo(wide=10), _combo(wide=8)
         self.layer.currentIndexChanged.connect(lambda _: self._fields())
         self.field.activated.connect(lambda _: self._picked())
@@ -64,7 +64,7 @@ class TimeBar(QWidget):
 
     # --- katmanlar
     def timed(self):
-        return [l for l in self.host.layers if l.kind == "vector" and l.time_field in l.gdf.columns]
+        return [l for l in self.host.layers if (l.moments() is not None if l.kind == "raster" else l.kind == "vector" and l.time_field in l.gdf.columns)]
 
     def toggle(self, on=None):
         on = self.isHidden() if on is None else on
@@ -88,6 +88,9 @@ class TimeBar(QWidget):
                     self._fields()
                     break
             self._rebuild(True)
+        elif self.edges is None or not self._started:
+            self._rebuild(True)
+        self._started = True
         return None
 
     def refresh(self):
@@ -130,11 +133,23 @@ class TimeBar(QWidget):
         seen = []
         for l in self.timed():
             try:
-                t = l.when()
+                t = l.moments() if l.kind == "raster" else l.when()
             except PaftaError:
                 continue
             seen += [t[~np.isnat(t)].min(), t[~np.isnat(t)].max()]
         return (pd.Timestamp(min(seen)), pd.Timestamp(max(seen))) if seen else None
+
+    def _pace(self):
+        """Zamanlı rasterde her adım bir tarihe denk gelsin: (adım, kaçta bir)."""
+        t = next((l.moments() for l in self.timed() if l.kind == "raster"), None)
+        if t is None or not 2 < len(t) <= timestat.MAX_STEPS:
+            return None
+        hours = float(np.median(np.diff(t)) / np.timedelta64(1, "h"))
+        for name, size in (("Yıl", 8760), ("Üç ay", 2184), ("Ay", 730), ("Hafta", 168), ("Gün", 24), ("Saat", 1)):
+            n = round(hours / size)
+            if n >= 1 and abs(hours - n * size) <= .05 * n * size:
+                return name, n
+        return None
 
     def _rebuild(self, fresh=False):
         """Adımları yeniden kurar; olabildiğince aynı tarihte kalır."""
@@ -146,8 +161,9 @@ class TimeBar(QWidget):
         self._quiet = True
         if span:
             if fresh:
-                self.every.setValue(1)
-                self.step.setCurrentText(suggest(*span))
+                step, every = self._pace() or (suggest(*span), 1)
+                self.every.setValue(every)
+                self.step.setCurrentText(step)
             try:
                 self.edges = timestat.steps(*span, self.step.currentText(), self.every.value())
             except PaftaError as exc:
