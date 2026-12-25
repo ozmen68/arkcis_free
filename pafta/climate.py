@@ -6,6 +6,7 @@ import re
 import warnings
 from pathlib import Path
 
+import geopandas as gpd
 import numpy as np
 import pandas as pd
 import rasterio
@@ -410,4 +411,4 @@ def series(layer, places, field=None, report=lambda t: None):
                     out[i, j] = v.mean()
         unit = src.tags().get("PAFTA_BIRIM", "")
     n = len(at)
-    return pd.DataFrame({"yer": pd.array(np.tile(names, len(times)), dtype="string"), "tarih": np.repeat(times.to_numpy(), n), "değer": out.ravel(), "birim": pd.array([unit] * out.size, dtype="string")})
+    return gpd.GeoDataFrame({"yer": pd.array(np.tile(names, len(times)), dtype="string"), "tarih": np.repeat(times.to_numpy(), n), "değer": out.ravel(), "birim": pd.array([unit] * out.size, dtype="string")}, geometry=[None] * out.size)

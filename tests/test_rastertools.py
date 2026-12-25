@@ -2,13 +2,14 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
+import pandas as pd
 import pytest
 import rasterio
 from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 from shapely.geometry import Point, box
 
-from pafta import core, rastertools, tools, widgets
+from pafta import climate, core, rastertools, tools, widgets
 from pafta import window as w
 from pafta import symbology
 from test_raster import X, Y, dem, grid, vec
@@ -38,11 +39,24 @@ def layers(tmp_path):
     return z, pts, area
 
 
+def timed(layer, path):
+    """Rasterin üç aylık, zamanlı eşi."""
+    with rasterio.open(layer.raster) as src:
+        band, profile = src.read(1), {**src.profile, "count": 3}
+    with rasterio.open(path, "w", **profile) as dst:
+        for i in range(3):
+            dst.write(band + i, i + 1)
+        climate._tag(dst, "°C", pd.DatetimeIndex(["2024-01-15", "2024-02-15", "2024-03-15"]), "sıcaklık")
+    return core.open_raster(path)
+
+
 @pytest.mark.parametrize("key", rastertools.TOOLS)
 def test_every_tool_from_the_menu(win, tmp_path, monkeypatch, key):
     z, pts, area = layers(tmp_path)
     if key == "polygonize":
         z = dem(tmp_path, np.random.default_rng(0).integers(0, 3, (10, 10)), "sinif")
+    if key.startswith("climate"):
+        z = timed(z, tmp_path / "zamanli.tif")
     win.add_layers([z, pts, area])
     errors = []
     monkeypatch.setattr(win, "error", errors.append)
