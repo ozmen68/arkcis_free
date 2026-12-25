@@ -32,6 +32,8 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 17. Derin öğrenme ve radar tamamlama | Radarda arazi düzeltmesi, ekran kartıyla hızlandırma, hazır bina modeli, dik açılı bina sınırı, ağaç modelini kendi örneklerine uyarlama | Hazır (0.17) |
 | 18. 3B düzenleme ve model | Sahnede çizim ve düzenleme, gölge, güneş saati, animasyon ve video, drone'dan kaplamalı 3B model; araç bulma modeli | Hazır (0.18) |
 | 19. Analiz | Milyarlarca hücreye kadar büyük rasterler, yardımcı veriyle ve Bayes kriging, modellerde tekrar (döngü) ve koşul | Hazır (0.19) |
+| 20. Görüntü ve yapay zekâ | Uydu görüntüsü bulma ve bulutsuz birleştirme, kaydırmalı karşılaştırma, indeks zaman grafiği, tarla sınırı, çok bantlı drone, yazıyla nesne arama, nokta bulutunu yapay zekâyla sınıflama | Sürüyor (0.20) |
+| 21. Tayf ve zemin hareketi | Mineral ve bitki tayf kitaplığı; hazır InSAR sonuçlarını açma ve yorumlama | Sırada |
 
 Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pro/latest/get-started/overview-of-extensions-in-arcgis-pro.html) alındı. Aşama sırası bizim kararımız: sonraki aşamalar öncekilerin üzerine kurulur.
 
@@ -52,7 +54,12 @@ Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pr
 - Hazır ve eğitilmiş modeller Windows'ta ekran kartıyla (DirectML) çalışır, uygun kart yoksa işlemciye döner. Gerçek bir ekran kartında henüz denenmedi. Model eğitimi yalnızca işlemcide yapılır.
 - Hazır modeller ilk kullanımda huggingface.co adresinden iner. Arazi örtüsü modeli Fransa'da, ağaç modeli ABD'de eğitildi; Türkiye görüntüsünde denenmedi. Bina modeli Antakya ve Kahramanmaraş'ın 30 cm uydu görüntüsünde gözle denetlendi, sayısal doğruluğu ölçülmedi; sık mahallede bazı binaları böler, yüksek binalarda cepheyi çatıya katabilir. Arazi örtüsünde görüntünün boş alana komşu kenarları yanlış sınıfa (çoğunlukla suya) düşebilir. Araç modeli Kıbrıs ve İspanya'nın açık verisiyle bizim eğittiğimiz bir modeldir: görmediği yerlerde sınıf ayırmadan kesinliği %92, duyarlılığı %85 çıktı; ağır taşıt sınıfı zayıftır ve 15 cm'den kaba görüntüde çalışmaz. Dosyası bu deponun `model-arac` dalındadır; depo gizli yapılırsa indirme durur.
 - Ağaç modelini uyarlamak için en az birkaç görüntüde bütün ağaçların işaretlenmesi gerekir; işaretsiz bırakılan ağaç yanlış öğretir.
-- Başka yazılımların modellerinden YOLO (v5, v8 ve sonrası) ile bölütleme ağları ONNX olarak açılır. ArcGIS'in `.dlpk` paketleri açılmaz. Nokta bulutu ve video üzerinde derin öğrenme yoktur.
+- Başka yazılımların modellerinden YOLO (v5, v8 ve sonrası) ile bölütleme ağları ONNX olarak açılır. ArcGIS'in `.dlpk` paketleri açılmaz. Video üzerinde derin öğrenme yoktur.
+- Uydu arşivinde yalnızca Sentinel-2 vardır (2016 sonundan beri). Bulut maskesi ince bulutu ve gölge kenarını kaçırabilir.
+- Tarla sınırı modeli 10 m'lik uydu görüntüsünden çalışır; küçük ve bitişik tarlaları birleştirebilir. Sonuç kadastro sınırı değildir.
+- Yazıyla nesne arama aday gösterir, sayım yapmaz: denemelerde tekne, spor sahası ve otoparkı buldu, ama bazı nesneleri atladı ve yanlış yer de gösterdi. Bina, ağaç ve otomobil için kendi modelleri kullanılmalıdır.
+- Nokta bulutu modeli Fransa'nın uçak LiDAR'ıyla eğitildi. Yine Fransa'dan 24 etiketli bulutta (50 x 50 m) noktaların %97'si doğru çıktı; başka ülkede, drone ve yer tarayıcısı bulutunda denenmedi. Köprü o örneklerde yoktu, sınanmadı. Direk ve vinç gibi yapılarda zayıftır. En çok 60 milyon noktayla çalışır.
+- Çok bantlı drone işleme gerçek MicaSense RedEdge-P uçuşunda denendi. DJI dosyaları yalnızca üretilmiş örnekle sınandı, gerçek DJI uçuşu denenmedi. Isıl bant ve kalibrasyon paneli fotoğrafı kullanılmaz.
 - Atmosferik düzeltme karanlık nesne yöntemidir (DOS, COST). İstanbul'da resmî Sentinel-2 yüzey yansımasıyla korelasyon 0,92-0,97 çıktı; ama değerler görünür bantlarda yaklaşık 0,01-0,03, kısa dalga kızılötesinde 0,04 düşük kaldı. Kesin değer gereken işte Landsat L2SP ya da Sentinel-2 L2A ürünü kullanılmalı; program bunları da açar.
 - Yüzey sıcaklığı tek ısıl bantla ve havadaki nem hesaba katılmadan bulunur; gerçek sıcaklıktan birkaç derece düşük çıkabilir.
 - Radar: yalnızca Sentinel-1 GRD. Arazi düzeltmesi yükseklik verisi ister; radar gölgesi ayrıca işaretlenmez. Faz (InSAR) ve SLC yoktur. Su haritasında pist, geniş asfalt ve radar gölgesi su sanılabilir.

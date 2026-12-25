@@ -79,6 +79,26 @@ class View:
             k = int(np.argsort((masks > 0).sum((1, 2)), kind="stable")[SIZES.index(size) - 1])
         return self._shape(masks[k], [p for p, q in zip(at, kind) if q == 1], [p for p, q in zip(at, kind) if q == 0]), float(np.clip(score[k], 0, 1))
 
+    def parts(self, points, least=0.0, most=1e30, sure=.7):
+        """Noktaların içinde olabileceği parçalar, nesneler ve bütünler; aynı sınır bir kez. least, most: alan aralığı."""
+        px = abs(self.t.a * self.t.e - self.t.b * self.t.d) * (SIDE / MASK)**2
+        kept = []
+        for x, y in points:
+            at = self.pixel(x, y)
+            if not (0 <= at[0] < SIDE and 0 <= at[1] < SIDE):
+                continue
+            masks, score = _model()["draw"].run(None, {
+                **{k: self.seen[k] for k in ("image_embed", "high_res_feats_0", "high_res_feats_1")}, "point_coords": np.array([[at]], "float32"),
+                "point_labels": np.ones((1, 1), "float32"), "mask_input": np.zeros((1, 1, MASK, MASK), "float32"), "has_mask_input": np.zeros(1, "float32")})
+            for m, s in zip(masks[0], score[0]):
+                on = m > 0
+                n = int(on.sum())
+                if s < sure or not least < n * px < most or any((on & o).sum() > .8 * (on | o).sum() for o, *_ in kept):
+                    continue
+                kept.append((on, m, at))
+        got = [self._shape(m, [at], []) for _, m, at in kept]
+        return [g for g in got if g is not None]
+
     def _shape(self, mask, inside, outside):
         m = (cv2.resize(mask, (SIDE, SIDE), interpolation=cv2.INTER_LINEAR) > 0) & self.ok
         n, lab, stat, _ = cv2.connectedComponentsWithStats(m.astype("uint8"), connectivity=4)

@@ -6,7 +6,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
-from . import cloud, core, network, surface, symbology
+from . import cloud, cloudnet, core, network, surface, symbology
 from .core import Layer, PaftaError
 
 DEM = ("dem", "Yükseklik rasteri", "raster", None)
@@ -78,7 +78,7 @@ def _write(fn):
             raise PaftaError(f"Klasör yok: {out.parent}")
         fn(v, str(out))
         layer = core.open_vector(out)
-        if fn is _classify:
+        if fn in (_classify, _smart):
             layer.cat_field = "sınıf"
             layer.cats = [[str(k), cloud.COLORS.get(k, "#9aa3ad")] for k in sorted(layer.gdf["sınıf"].unique())]
             layer.grad = None
@@ -88,6 +88,10 @@ def _write(fn):
 
 def _classify(v, out):
     cloud.classify(v["cloud"].path, out, v["cell"], v["slope"], v["window"], v["height"], v["plants"])
+
+
+def _smart(v, out):
+    cloudnet.classify(v["cloud"].path, out, v["confidence"], v["plants"], lambda t: core.progress[0](t))
 
 
 def _extract(v, out):
@@ -146,6 +150,10 @@ TOOLS = {
                        [CLOUD, CELL, ("slope", "Arazi eğimi (0,15 = %15)", "number", 0.15), ("window", "En geniş bina (m)", "number", 18.0),
                         ("height", "Zemin payı (m)", "number", 0.5), ("plants", "Kalanları yüksekliğe göre bitki sınıflarına ayır", "check", False), LAZ],
                        _write(_classify), None, None),
+    "cloud_smart": ("LiDAR", "Hazır model: nokta bulutunu sınıfla", "Örnek gerekmez. Zemin, bitki, bina, su ve köprü noktalarını ayırıp yeni dosyaya yazar (IGN Fransa, FRACTAL). "
+                    "Uçaktan alınmış, metrekarede 10-40 noktalı bulutlar için eğitildi; renkli ve kızılötesili bulutta daha doğrudur.",
+                    [CLOUD, ("plants", "Bitkiyi yüksekliğine göre ayır (3, 4, 5)", "check", True), ("confidence", "En az güven (%, 0: hepsi)", "number", 0.0), LAZ],
+                    _write(_smart), None, None),
     "cloud_dtm": ("LiDAR", "Arazi modeli (zemin)", "Zemin sınıfındaki noktalardan yükseklik rasteri. Zemin ayrılmamışsa önce “Zemini sınıfla” aracını çalıştır.",
                   [CLOUD, CELL, GAP], _model("dtm"), "arazi", "terrain"),
     "cloud_dsm": ("LiDAR", "Yüzey modeli (bina ve ağaç dahil)", "Her hücredeki en yüksek nokta. Gürültü sınıfları alınmaz.", [CLOUD, CELL, GAP], _model("dsm"), "yuzey", "terrain"),

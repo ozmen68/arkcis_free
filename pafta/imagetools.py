@@ -5,7 +5,7 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 
-from . import buildings, catalog, changes, classtools, core, deep, fields, imagery, sar, satellite, spectra, zoo
+from . import buildings, catalog, changes, classtools, core, deep, fields, imagery, sar, satellite, spectra, wordfind, zoo
 
 R = ("r", "Görüntü", "raster", None)
 
@@ -54,6 +54,13 @@ def _trees(v):
         from . import outline
         got, _ = outline.refine(v["r"], core.Layer("ağaçlar", got), bands=bands, report=say)
     return _by_class(got, v["r"].name + " - ağaçlar")
+
+
+def _words(v):
+    got = core.Layer(f"Bulunan: {v['text'].strip()}", wordfind.find(v["r"], v["text"], v["size"], v["confidence"], "sınır" if v["shape"].startswith("sınır") else "kare", v["area"], _band_list(v["bands"]), _say))
+    got.color, got.opacity = "#d6409f", .55
+    got.label_field = "nesne"
+    return got
 
 
 def _cars(v):
@@ -278,6 +285,12 @@ TOOLS = {
              [R, ("bands", "Kırmızı, yeşil, mavi bantlar", "text", "1, 2, 3"), ("confidence", "En az güven (%, 0: 40)", "number", 0.0), ("least", "En küçük uzunluk (m)", "number", 3.3),
               ("area", "Çalışma alanı", "polygons", "Bütün görüntü"), ("cell", "Hücre (m, 0: 12,5 cm)", "number", 0.0)],
              lambda v, p: _cars(v), None, None),
+    "words": ("Derin öğrenme", "Hazır model: yazıyla bul", "Örnek gerekmez. Yazdığın nesneyi renkli görüntüde arar: “tekne”, “tenis kortu, havuz” gibi. Sonuçlar adaydır, tek tek gözden geçir. "
+              "Bina, ağaç ve otomobil için kendi modelleri daha doğrudur. Sınır çizmek için tıklayarak sınır modeli de inmiş olmalı.",
+              [R, ("text", "Aranan (virgülle birden çok; Türkçe ya da İngilizce)", "text", "tekne"), ("size", "Nesnenin yaklaşık boyu (m, 0: söze göre)", "number", 0.0),
+               ("confidence", "En az uyum (%, 0: 65)", "number", 0.0), ("shape", "Sonuç", "choice", _choices(("yerini kareyle işaretle", "sınırını çizmeyi dene (yavaş)"))), ("area", "Çalışma alanı", "polygons", "Bütün görüntü"),
+               ("bands", "Kırmızı, yeşil, mavi bantlar", "text", "1, 2, 3")],
+              lambda v, p: _words(v), None, None),
     "outline": ("Derin öğrenme", "Hazır model: nesne sınırlarını çıkar", "Kutu, kaba alan ya da nokta katmanındaki her nesnenin sınırını görüntüden çıkarır (Meta, SAM 2.1). Öznitelikler korunur.",
                 [R, ("v", "Kutular, alanlar ya da noktalar", "vector", None), ("bands", "Kırmızı, yeşil, mavi bantlar", "text", "1, 2, 3"),
                  ("width", "Noktalar için yaklaşık nesne boyu (m, 0: kendiliğinden)", "number", 0.0)],

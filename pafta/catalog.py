@@ -450,7 +450,7 @@ def smooth(days, values, weight, strength=2.0):
     y = np.divide(y, w, out=np.zeros(n), where=w > 0)
     if n < 4:
         return first, np.interp(np.arange(n), at, values)
-    d = sparse.diags([1, -2, 1], [0, 1, 2], shape=(n - 2, n))
+    d = sparse.diags([1.0, -2.0, 1.0], [0, 1, 2], shape=(n - 2, n))
     smoothness = 10 ** strength * (d.T @ d)
     use = w.copy()
     for _ in range(4):

@@ -22,6 +22,9 @@ class DroneDialog(QDialog):
         self.quality = QComboBox()
         self.quality.addItems(["Hızlı önizleme", "Normal", "Yüksek"])
         self.quality.setCurrentIndex(1)
+        self.kind = QComboBox()
+        self.kind.addItems(["Kendiliğinden anla", "Renkli (JPEG)", "Çok bantlı (TIFF; NDVI de üretir)"])
+        self.kind.setToolTip("Çok bantlı kamera her çekimde bant başına bir dosya yazar. Hepsini birlikte seç.")
         self.dsm, self.ortho = (QDoubleSpinBox(decimals=3, maximum=100, suffix=" m", specialValueText="Kendiliğinden") for _ in range(2))
         self.cloud = QCheckBox("Nokta bulutunu da kaydet (.laz)", checked=True)
         self.solid = QCheckBox("Fotoğraf kaplamalı 3B model de üret (.glb ve .obj)")
@@ -29,6 +32,7 @@ class DroneDialog(QDialog):
         form = QFormLayout()
         form.addRow("Fotoğraflar", self._row(self.info, ("Dosya seç…", self.pick), ("Klasör seç…", self.pick_folder)))
         form.addRow("Sonuç klasörü", self._row(self.out, ("Seç…", self.pick_out)))
+        form.addRow("Fotoğraf türü", self.kind)
         form.addRow("Kalite", self.quality)
         form.addRow("Koordinat sistemi", self.crs)
         form.addRow("Yer kontrol noktaları", self._row(self.control, ("Seç…", self.pick_control)))
@@ -96,7 +100,8 @@ class DroneDialog(QDialog):
             except PaftaError as exc:
                 return self.host.error(str(exc))
         run(self.host, self.files, self.out.text().strip(), crs=crs, quality=self.quality.currentText(), dsm_cell=self.dsm.value(), ortho_cell=self.ortho.value(),
-            control=self.control.text().strip() or None, cloud=self.cloud.isChecked(), model3d=self.solid.isChecked())
+            control=self.control.text().strip() or None, cloud=self.cloud.isChecked(), model3d=self.solid.isChecked(),
+            multispectral=(None, False, True)[self.kind.currentIndex()])
         return self.accept()
 
 

@@ -21,6 +21,8 @@ OWN = "https://github.com"      # kendi eğittiğimiz modeller: uygulamanın dep
 OUTLINE = "sınır"
 BUILDING = "bina"
 FIELD = "tarla"
+WORD = "söz"
+CLOUD = "bulut"
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,7 @@ class Entry:
     files: tuple = ("model.onnx",)
     terms: str = ""           # lisans metninin adresi (özel koşullu modellerde)
     hub: str = HUB
+    more: tuple = ()          # yanında inen dosyalar: (ad, özet, boyut)
 
     @property
     def page(self):
@@ -80,6 +83,15 @@ ALL = {e.id: e for e in (
           "Uydu hücresi 10 m olduğu için birkaç dekardan küçük ve şerit gibi dar parseller birleşebilir. Yapanların denemesinde tarlaların yaklaşık yarısı tek tek doğru ayrıldı; sonuç kadastro sınırı değildir.",
           "CC BY 4.0 (kaynak gösterilir)", "Fields of The World, FTW-Q", "fieldsoftheworld/ftw-q", "fc182b29879d5bcf20dc4e28cb758731817fbf3f", "ftw-q-unet-efb3.onnx",
           "d14285f91870a79833aac3529650f385afec605ed415acdf2227a02a0a88d036", 51_037_786),
+    Entry("sozcuk", "Yazıyla arama (Git-RSCLIP)", WORD, "“Yüzme havuzu”, “tekne”, “tenis kortu” gibi bir sözle anlattığın nesneleri görüntüde arar; örnek çizmek ya da eğitim gerekmez.",
+          "Bulduklarını gözden geçir: küçük ve seyrek görülen nesnelerde kaçırabilir ya da benzerini gösterebilir. En iyi sonuç 10-50 cm hücreli renkli görüntüde alınır.",
+          "Apache 2.0", "Chenyang Liu ve ark., Git-RSCLIP; temeli Google SigLIP", "lcybuaa/Git-RSCLIP-base", "7870d619c5260add0f02eeee5d64ad61222339fc", "model.safetensors",
+          "f412d26aab23cf124c83216cbbeee848aac7e6a7afa0e2966101373cf30dc1ca", 406_360_284, ("gorsel.onnx", "islemci.onnx", "metin.onnx", "sozluk.json"),
+          more=(("tokenizer.json", "c6e405cb7c670d56636a9402c81023a55bc6c3c53d89cf02b92f5c5005bfe920", 2_399_357),)),
+    Entry("bulut", "Nokta bulutu sınıflama (FRACTAL)", CLOUD, "LiDAR nokta bulutunu zemin, bitki, bina, su ve köprü olarak sınıflar.",
+          "Uçaktan alınmış, metrekarede 10-40 noktalı ve Fransa'dan bulutlarla eğitildi. Renk ve kızılötesi olmadan da çalışır, ama doğruluğu düşer.",
+          "Etalab 2.0 (kaynak gösterilir)", "IGN Fransa, FRACTAL", "IGNF/FRACTAL-LidarHD_7cl_randlanet", "6ef0c46e11ab7fa9d20f3d9e39986c46dbd3814e",
+          "FRACTAL-LidarHD_7cl_randlanet.ckpt", "58baca3fbc00af2fa4af2a26cea345c08decbbba0215d21d6640c412a42e8cd1", 13_631_452),
     Entry("sinir", "Tıklayarak sınır (SAM 2.1)", OUTLINE, "Tıkladığın bina, tarla, otopark ya da ağacın sınırını kendiliğinden çizer. Kutu ve nokta katmanlarını gerçek sınıra da çevirir.",
           "Nesnenin ne olduğunu söylemez, yalnızca sınırını çizer.", "Apache 2.0", "Meta AI, SAM 2.1; ONNX: vietanhdev", "vietanhdev/segment-anything-2.1-onnx-models",
           "6a3ac868340a3196a349050a6efae22a5acc0330", "sam2.1_hiera_tiny_20260221.zip", "c602cb3f6fd297312a415f885f0df3f0eef9fbb334b069c9d30e828f2ae7c69a", 116_507_723,
@@ -114,28 +126,30 @@ def remove(key):
     shutil.rmtree(folder(key), ignore_errors=True)
 
 
-def download(e, target, report=lambda t: None):
+def download(e, target, report=lambda t: None, part=None):
     """Dosyayı indirir ve özetini denetler; özet tutmazsa dosya kullanılmaz."""
+    file, sha256, size = part or (e.file, e.sha256, e.size)
+    url = e.url if part is None else e.url[:-len(e.file)] + file
     digest, done = hashlib.sha256(), 0
     try:
-        with urllib.request.urlopen(urllib.request.Request(e.url, headers={"User-Agent": AGENT}), timeout=60) as r, open(target, "wb") as f:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": AGENT}), timeout=60) as r, open(target, "wb") as f:
             while block := r.read(1 << 20):
                 f.write(block)
                 digest.update(block)
                 done += len(block)
-                if done > e.size + (1 << 20):
+                if done > size + (1 << 20):
                     raise PaftaError("İndirilen dosya beklenenden büyük; kullanılmadı.")
-                report(f"{e.title} indiriliyor: {done / 1e6:.0f} / {e.size / 1e6:.0f} MB")
+                report(f"{e.title} indiriliyor: {done / 1e6:.0f} / {size / 1e6:.0f} MB")
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
         raise PaftaError(f"Model indirilemedi. İnternet bağlantını ve kurum ağının {e.url.split('/')[2]} adresine izin verdiğini denetle.\n{exc}") from exc
-    if digest.hexdigest() != e.sha256:
+    if digest.hexdigest() != sha256:
         raise PaftaError("İndirilen dosya bozuk ya da değiştirilmiş; kullanılmadı. Yeniden dene.")
 
 
 def install(key, report=lambda t: None, source=None):
     """Modeli indirir (ya da `source` dosyasını alır), çevirir ve kütüphaneye koyar."""
     e = ALL[key]
-    if key in ("arazi", "agac", "arac"):
+    if key in ("arazi", "agac", "arac", "sozcuk", "bulut"):
         nets.torch_()     # çeviri için gerekir; büyük dosyayı boşuna indirmeyelim
     try:
         home().mkdir(parents=True, exist_ok=True)
@@ -152,8 +166,15 @@ def install(key, report=lambda t: None, source=None):
             shutil.copyfile(source, raw)
             if hashlib.sha256(raw.read_bytes()).hexdigest() != e.sha256:
                 raise PaftaError("Bu dosya beklenen model dosyası değil.")
+        for part in e.more:
+            if source is None:
+                download(e, work / part[0], report, part)
+            else:
+                shutil.copyfile(Path(source).with_name(part[0]), work / part[0])
+                if hashlib.sha256((work / part[0]).read_bytes()).hexdigest() != part[1]:
+                    raise PaftaError(f"{part[0]} beklenen dosya değil.")
         report(f"{e.title} hazırlanıyor")
-        {"arazi": _land, "agac": _tree, "arac": _car, "sinir": _outline, "bina": _copy, "tarla": _copy}[key](raw, work, e)
+        {"arazi": _land, "agac": _tree, "arac": _car, "sinir": _outline, "bina": _copy, "tarla": _copy, "sozcuk": _word, "bulut": _cloud}[key](raw, work, e)
         raw.unlink()
         (work / "bilgi.json").write_text(json.dumps({"sha256": e.sha256, "ad": e.title, "lisans": e.licence, "kaynak": e.page, "yapan": e.credit}, ensure_ascii=False, indent=1), "utf-8")
         remove(key)
@@ -201,6 +222,19 @@ def _car(raw, work, e):
     deep._save(torch, net.eval(), work / "model.onnx", info, got["mean"], got["std"])
 
 
+def _cloud(raw, work, e):
+    from . import cloudnet
+    cloudnet.convert(nets.torch_(), cloudnet.checkpoint(raw)["state_dict"], work, _base(e, classes=cloudnet.NAMES))
+
+
+def _word(raw, work, e):
+    from . import wordfind
+    words = work / "tokenizer.json"
+    (work / "sozluk.json").write_text(json.dumps(json.loads(words.read_text("utf-8"))["model"]["vocab"], ensure_ascii=False), "utf-8")
+    words.unlink()
+    wordfind.convert(nets.torch_(), _safetensors(raw), work, _base(e, classes=[]))
+
+
 def _load(net, state):
     missing, extra = net.load_state_dict(state, strict=False)
     lost = [k for k in missing if k not in ("mean", "std", "mid", "wh")]
@@ -215,7 +249,7 @@ def _safetensors(file):
     for k, v in json.loads(data[8:8 + n]).items():
         if k != "__metadata__":
             a, b = v["data_offsets"]
-            out[k] = np.frombuffer(data[8 + n + a:8 + n + b], {"F32": "<f4", "I64": "<i8"}[v["dtype"]]).reshape(v["shape"]).copy()
+            out[k] = np.frombuffer(data[8 + n + a:8 + n + b], {"F16": "<f2", "F32": "<f4", "I64": "<i8"}[v["dtype"]]).reshape(v["shape"]).copy()
     return out
 
 

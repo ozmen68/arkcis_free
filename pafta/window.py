@@ -1582,7 +1582,7 @@ class MainWindow(QMainWindow):
         return str(Path(self.project_path).parent if self.project_path else Path.home())
 
     def run_tool(self, key, preset=None):
-        model = {"image_land": "arazi", "image_trees": "agac", "image_cars": "arac", "image_buildings": "bina", "image_outline": "sinir", "image_fields": "tarla"}.get(key)
+        model = {"image_land": "arazi", "image_trees": "agac", "image_cars": "arac", "image_buildings": "bina", "image_outline": "sinir", "image_fields": "tarla", "image_words": "sozcuk", "3d_cloud_smart": "bulut"}.get(key)
         if model and not zoo.ready(model):
             return zooui.need(self, model, lambda: self.run_tool(key, preset))
         try:
@@ -2279,7 +2279,7 @@ def self_test_models():
     import numpy as np
     import rasterio
     from rasterio.transform import from_origin
-    from . import outline
+    from . import cloudnet, outline
     QCoreApplication([])
     lines = []
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -2300,6 +2300,25 @@ def self_test_models():
         shape, sure = outline.View(photo, 5e5 + 30, 44e5 - 30, 60).outline([(5e5 + 33, 44e5 - 26, True)])
         lines.append(f"ağaç: {len(found.gdf)}, sınır alanı: {shape.area:.0f} m² (gerçek 216), güven {sure:.2f}")
         assert abs(shape.area - 216) < 20
+        try:
+            got = f"{len(tools.execute('image_words', {'r': photo, 'text': 'bina, sera'})[0].gdf)} aday"
+        except core.PaftaError as exc:          # yapay görüntüde aday çıkmaması hata değildir
+            assert "bulunamadı" in str(exc), exc
+            got = "aday yok"
+        lines.append(f"yazıyla arama: çalıştı, {got}")
+        import laspy
+        xy = np.stack(np.meshgrid(np.arange(0, 60, .3), np.arange(0, 60, .3)), -1).reshape(-1, 2) + r.uniform(0, .2, (40000, 2))
+        roof = (np.abs(xy - 30) < (10, 6)).all(1)
+        las = laspy.LasData(laspy.LasHeader(point_format=6, version="1.4"))
+        las.x, las.y, las.z = 5e5 + xy[:, 0], 44e5 + xy[:, 1], 100 + 7 * roof + r.normal(0, .02, 40000)
+        las.return_number = las.number_of_returns = np.ones(40000, "uint8")
+        las.intensity = r.integers(400, 600, 40000)
+        las.write(tmp / "n.las")
+        cloudnet.classify(tmp / "n.las", tmp / "s.las")
+        kind = np.asarray(laspy.read(tmp / "s.las").classification)
+        ground, top = (kind[~roof] == 2).mean(), (kind[roof] == 6).mean()
+        lines.append(f"nokta bulutu: zeminin %{100 * ground:.0f}'i, çatının %{100 * top:.0f}'i doğru")
+        assert ground > .9
     return "\n".join(lines)
 
 
