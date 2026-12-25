@@ -1,6 +1,7 @@
 """Ana pencere."""
 import copy
 import json
+import os
 import sys
 import threading
 import time
@@ -25,7 +26,7 @@ from . import raster, script, tools
 from .georefui import GeorefWindow
 from .layoutui import LayoutWindow
 from .modelui import ModelWindow
-from . import deepui, droneui, zoo, zooui
+from . import deepui, droneui, engine, zoo, zooui
 from .shareui import FlowPanel, Sharing
 from .timeui import TimeBar
 from .toolui import BatchDialog, History, PluginDialog, PythonPanel, Toolbox, ToolForm
@@ -88,6 +89,8 @@ class MainWindow(QMainWindow):
         self.history = edit.History()
         self.layouts, self.layout_windows, self.model_windows = [], [], []
         self.settings = QSettings("Pafta", "Pafta")
+        if "PAFTA_GPU" not in os.environ:
+            engine.wanted = self.settings.value("ekran_karti", "1") != "0"
         self.plugin_folder, self.plugin_state = plugin_folder(), {}
         self.target = None  # köşeleri düzenlenen (katman, satır)
         self.snap_on = True
@@ -299,6 +302,7 @@ class MainWindow(QMainWindow):
                 act(m, "Drone fotoğraflarını işle…", lambda: droneui.open_dialog(self))
                 act(m, "Coğrafi referansla…", self.georeference)
                 act(m, "Hazır model kütüphanesi…", lambda: zooui.open_library(self))
+                act(m, "Ekran kartıyla hızlandırma…", lambda: deepui.CardDialog(self).exec())
                 act(m, "Örnek alanlar", self.show_samples)
                 act(m, "Derin öğrenme modeli eğit…", lambda: deepui.open_train(self, self.samples.layer()))
                 act(m, "Eğitim örneklerini dışa aktar…", lambda: deepui.open_export(self, self.samples.layer()))

@@ -544,14 +544,12 @@ def segment(layer, size=200, compact=10.0):
 # --- derin öğrenme ---------------------------------------------------------------------------------
 def infer(layer, path, model_path, scale=1 / 255, names="", tile=512, overlap=64):
     """ONNX bölütleme modeli. Girdi (1, bant, satır, sütun), çıktı (1, sınıf, satır, sütun) olmalıdır."""
-    import onnxruntime as ort
+    from . import engine
     path = _target(path, layer)
     if not Path(model_path).is_file():
         raise PaftaError(f"Model dosyası yok: {model_path}")
     try:
-        opts = ort.SessionOptions()
-        opts.log_severity_level = 3
-        net = ort.InferenceSession(str(model_path), opts, providers=["CPUExecutionProvider"])
+        net = engine.Net(str(model_path))
     except Exception as exc:
         raise PaftaError(f"Model açılamadı: {exc}") from exc
     entry, shape = net.get_inputs()[0], net.get_inputs()[0].shape

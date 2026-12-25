@@ -20,7 +20,7 @@ from rasterio.vrt import WarpedVRT
 from rasterio.windows import Window, from_bounds
 from scipy import ndimage
 
-from . import nets
+from . import engine, nets
 from .core import PaftaError
 from .imagery import COLORS, _crs, tag_classes
 from .raster import _finish, _open, _profile, _target
@@ -745,14 +745,11 @@ class Model:
     """ONNX modeli; Pafta'nın eğittikleri kendi bilgisini taşır, YOLO türü modeller çıktısından tanınır."""
 
     def __init__(self, path):
-        import onnxruntime as ort
         path = Path(str(path).strip().strip('"'))
         if not path.is_file():
             raise PaftaError(f"Model dosyası yok: {path}")
         try:
-            opts = ort.SessionOptions()
-            opts.log_severity_level = 3
-            self.net = ort.InferenceSession(path.read_bytes(), opts, providers=[p for p in ("CUDAExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider") if p in ort.get_available_providers()])
+            self.net = engine.Net(path.read_bytes())
         except Exception as exc:
             raise PaftaError(f"Model açılamadı: {exc}") from exc
         meta = self.net.get_modelmeta().custom_metadata_map

@@ -6,9 +6,9 @@ import numpy as np
 import shapely
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QIcon, QPixmap
-from PySide6.QtWidgets import QColorDialog, QComboBox, QDialog, QHBoxLayout, QInputDialog, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QColorDialog, QComboBox, QDialog, QHBoxLayout, QInputDialog, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
-from . import core, deep, edit
+from . import core, deep, edit, engine, outline
 from .core import PaftaError
 from .imagery import COLORS
 from .widgets import FormDialog
@@ -347,3 +347,57 @@ def open_export(host, layer=None):
     except PaftaError as exc:
         return host.error(str(exc))
     return host.run("Parçalar yazılıyor…", lambda: deep.export_samples(report=_reporter(host), **v), lambda r: host.message.setText(f"{r[0]} görüntü parçası yazıldı"))
+
+
+class CardDialog(QDialog):
+    """Ekran kartı ayarı ve hız denemesi."""
+
+    def __init__(self, host):
+        super().__init__(host)
+        self.host = host
+        self.setWindowTitle("Ekran kartıyla hızlandırma")
+        box = QVBoxLayout(self)
+        box.addWidget(QLabel("Hazır modeller, nesne algılama, piksel sınıflandırma ve Akıllı çiz ekran kartında çok daha hızlı çalışabilir. "
+                             "NVIDIA, AMD ve Intel kartları desteklenir. Sonuç işlemciyle tutmazsa Pafta kendiliğinden işlemciye döner. Model eğitimi işlemcide yapılır.", wordWrap=True))
+        self.on = QCheckBox("Uygun ekran kartı varsa kullan", checked=engine.wanted)
+        self.on.toggled.connect(self.switch)
+        box.addWidget(self.on)
+        self.result = QLabel("", wordWrap=True)
+        box.addWidget(self.result)
+        row = QHBoxLayout()
+        self.go = QPushButton("Hızı dene")
+        self.go.clicked.connect(self.measure)
+        row.addWidget(self.go)
+        row.addStretch()
+        close = QPushButton("Kapat")
+        close.clicked.connect(self.accept)
+        row.addWidget(close)
+        box.addLayout(row)
+        self.resize(460, 230)
+
+    def switch(self, on):
+        engine.wanted = on
+        self.host.settings.setValue("ekran_karti", "1" if on else "0")
+        outline._net.clear()               # açık modeller yeni ayarla yeniden kurulur
+
+    def measure(self):
+        if self.host._job:
+            self.result.setText("Başka bir iş sürüyor. Bitince yeniden dene.")
+            return
+        self.go.setEnabled(False)
+        self.result.setText("Deneniyor…")
+
+        def fail(text):
+            self.go.setEnabled(True)
+            self.result.setText(text)
+        self.host.run("Hız deneniyor…", engine.measure, self.show_result, fail)
+
+    def show_result(self, got):
+        cpu, gpu, why = got
+        self.go.setEnabled(True)
+        if gpu is None:
+            self.result.setText(f"{why} İşler işlemcide yapılacak (deneme: {cpu * 1000:.0f} ms).")
+        elif gpu < cpu:
+            self.result.setText(f"Ekran kartı çalışıyor ve işlemciden {cpu / gpu:.1f} kat hızlı ({gpu * 1000:.0f} ms, işlemci {cpu * 1000:.0f} ms).")
+        else:
+            self.result.setText(f"Ekran kartı çalışıyor ama işlemciden hızlı değil ({gpu * 1000:.0f} ms, işlemci {cpu * 1000:.0f} ms). Kutunun işaretini kaldırman daha iyi olur.")
