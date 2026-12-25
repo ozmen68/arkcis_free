@@ -1,4 +1,7 @@
 """Uydu hazırlama, keskinleştirme, radar, değişim ve hiperspektral araçları: doğrusu bilinen yapay veriyle."""
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
 import geopandas as gpd
 import numpy as np
 import pytest
@@ -8,7 +11,7 @@ from rasterio.control import GroundControlPoint
 from rasterio.transform import from_origin
 from scipy import ndimage
 
-from pafta import changes, core, sar, satellite, spectra, tools
+from pafta import changes, core, heights, sar, satellite, spectra, tools
 from pafta.core import PaftaError
 
 T = from_origin(5e5, 44e5, 30, 30)
@@ -246,7 +249,7 @@ def test_sentinel1(tmp_path):
         (root / "annotation" / "calibration" / f"calibration-{stem}.xml").write_text(f"<c>{rows('calibrationVector', 'sigmaNought', line)}</c>")
         (root / "annotation" / "calibration" / f"noise-{stem}.xml").write_text(f"<c>{rows('noiseRangeVector', 'noiseRangeLut', np.full(len(pixel), 900.0))}</c>")
         (root / "annotation" / f"{stem}.xml").write_text("<p><i><rangePixelSpacing>10.0</rangePixelSpacing></i></p>")
-    out = tools.execute("image_s1", {"scene": str(root / "manifest.safe"), "cell": 20}, str(tmp_path / "s.tif"))[0]
+    out = tools.execute("image_s1", {"scene": str(root / "manifest.safe"), "cell": 20, "relief": sar.RELIEF[2]}, str(tmp_path / "s.tif"))[0]
     from pyproj import Transformer
     with rasterio.open(out.raster) as d:
         assert d.descriptions == ("VV", "VH") and d.crs.to_epsg() == 32635
@@ -403,3 +406,93 @@ def test_target_anomaly_mnf_continuum(cube, tmp_path):
 def test_spectrum_table(cube):
     t = tools.execute("image_spectrum", {"r": cube[0], "v": cube[2], "field": "ad"})[0].gdf
     assert list(t.columns[:2]) == ["bant", "dalga_boyu_nm"] and np.abs(t["kil"] - PURE[2]).max() < .002
+
+
+# --- arazi düzeltmesi
+ORBIT = Path(__file__).with_name("data") / "s1_yorunge.xml"
+
+
+def test_orbit_matches_esa_points():
+    """Ürünün içindeki ESA konum noktalarıyla karşılaştırma"""
+    o = sar.Orbit(ORBIT)
+    p = np.array([[float(g.findtext(k)) for k in ("line", "pixel", "latitude", "longitude", "height")] for g in ET.parse(ORBIT).getroot().iter("geolocationGridPoint")])
+    row, col, _, _ = o.seen(p[:, 3], p[:, 2], p[:, 4])
+    assert len(p) == 30 and np.abs(row - p[:, 0]).max() < .3 and np.abs(col - p[:, 1]).max() < .5
+    assert heights.geoid([28.98, 0, 180], [41, 0, 0]) == pytest.approx([37.4, 17.2, 21.2], abs=.3)
+
+
+def _hill(tmp_path, shape):
+    t = from_origin(660000, 4515000, 30, 30)
+    return save(tmp_path / "dem.tif", shape(*np.meshgrid(np.arange(700) * 30.0, np.arange(700) * 30.0)), t)
+
+
+def test_relief_puts_mountain_top_in_place(tmp_path):
+    """Yaylanın üstündeki parlak kare, düzeltmeyle haritadaki gerçek yerine döner."""
+    from pyproj import Transformer
+    dem = _hill(tmp_path, lambda x, y: 900 * np.clip((x - 4000) / 4000, 0, 1) * np.clip((17000 - x) / 4000, 0, 1))
+    o, to = sar.Orbit(ORBIT), Transformer.from_crs(32635, 4326, always_xy=True)
+    root = tmp_path / "S.SAFE"
+    (root / "measurement").mkdir(parents=True)
+    (root / "annotation" / "calibration").mkdir(parents=True)
+    (root / "manifest.safe").write_text("<x/>")
+    (root / "annotation" / "iw-vv.xml").write_bytes(ORBIT.read_bytes())
+    gcps = [GroundControlPoint(*(float(g.findtext(k)) for k in ("line", "pixel", "longitude", "latitude", "height"))) for g in ET.parse(ORBIT).getroot().iter("geolocationGridPoint")]
+    x, y = np.meshgrid(np.arange(670000, 670400, 5.0), np.arange(4505000, 4505400, 5.0))
+    lon, lat = to.transform(x.ravel(), y.ravel())
+    r, c, _, _ = o.seen(lon, lat, 900 + heights.geoid(lon, lat))
+    r0, c0 = int(r.mean()) - 1000, int(c.mean()) - 1000
+    a = np.full((2000, 2000), 100, "uint16")
+    a[np.round(r - r0).astype(int), np.round(c - c0).astype(int)] = 1000
+    with rasterio.open(root / "measurement" / "iw-vv.tiff", "w", driver="GTiff", width=26640, height=16678, count=1, dtype="uint16", gcps=gcps, crs="EPSG:4326", tiled=True, compress="deflate", sparse_ok=True) as d:
+        d.write(a, 1, window=((r0, r0 + 2000), (c0, c0 + 2000)))
+    pixel = "0 26640"
+    for kind in ("calibration", "noise"):
+        rows = "".join(f"<v><line>{l}</line><pixel>{pixel}</pixel><g>1 1</g></v>".replace("<v>", "<calibrationVector>").replace("</v>", "</calibrationVector>").replace("<g>", "<gamma>").replace("</g>", "</gamma>") for l in (0, 16678))
+        if kind == "calibration":
+            (root / "annotation" / "calibration" / "calibration-iw-vv.xml").write_text(f"<c>{rows}</c>")
+    area = core.Layer("a", gpd.GeoDataFrame(geometry=[shapely.box(668000, 4503500, 672000, 4506500)], crs=32635))
+
+    def centre(relief):
+        a = sar.sentinel1(root / "manifest.safe", tmp_path / "o.tif", "gamma0 (bakış açısına dik)", 20, area, relief=relief, dem=dem)
+        with rasterio.open(a.raster) as d:
+            b = d.read(1)
+            rr, cc = np.nonzero(b > 3e5)
+            return np.array(d.transform * (cc.mean() + .5, rr.mean() + .5)), np.median(b[b > 0])
+    for relief in sar.RELIEF[:2]:
+        (px, py), level = centre(relief)
+        assert abs(px - 670200) < 15 and abs(py - 4505200) < 15 and level == pytest.approx(1e4, rel=.03)
+    assert abs(centre(sar.RELIEF[2])[0][0] - 670200) > 500
+
+
+@pytest.mark.parametrize("tilt", [-.35, 0, .2, .35])
+def test_slope_brightness_matches_geometry(tmp_path, tilt):
+    """Düz eğik yamaçta oran, yüzeyin bakış yönüne izdüşümünden elle bulunan değere eşit."""
+    dem = _hill(tmp_path, lambda x, y: 3000 + tilt * (x - 10500))
+    o, crs = sar.Orbit(ORBIT), rasterio.CRS.from_epsg(32635)
+    t = from_origin(668000, 4507000, 20, 20)
+    land = sar.Relief(o, crs, t, 200, 200, dem, 2, lambda t: None)
+    land.shade(lambda t: None)
+    window = rasterio.windows.Window(50, 50, 100, 100)
+    r, c, _ = land.at(window)
+    got = land.factor(r, c).mean()
+    where = lambda x, y, z: np.array(land_at(land, x, y, z))
+    def jac(sx):
+        z = 3000 + 37
+        f = lambda dx, dy: where(670000 + dx, 4505000 + dy, z + sx * dx)
+        return abs(np.linalg.det(np.column_stack([(f(20, 0) - f(-20, 0)) / 40, (f(0, 20) - f(0, -20)) / 40])))
+    e, n, u = (v[3, 3] for v in land.look)
+    assert got == pytest.approx((u - tilt * e) / u * jac(0) / jac(tilt), rel=.03)
+
+
+def land_at(land, x, y, z):
+    from pyproj import Transformer
+    lon, lat = Transformer.from_crs(32635, 4326, always_xy=True).transform(x, y)
+    r, c, _, _ = sar.Orbit(ORBIT).seen(np.array([lon]), np.array([lat]), np.array([z]))
+    return r[0], c[0]
+
+
+def test_download_names_and_offline(monkeypatch, tmp_path):
+    assert heights.tile(41, 28).endswith("Copernicus_DSM_COG_10_N41_00_E028_00_DEM.tif") and "S01_00_W003" in heights.tile(-1, -3)
+    monkeypatch.setattr(heights, "SOURCE", str(tmp_path / "yok"))
+    with pytest.raises(PaftaError, match="indirilemedi"):
+        heights.fetch(boxes([("a", 0, 0, 20, 20)]), tmp_path / "d.tif")

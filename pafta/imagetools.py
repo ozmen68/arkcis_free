@@ -137,9 +137,10 @@ TOOLS = {
                       [("r", "Renkli görüntü (aslı)", "raster", None), ("sharp", "Keskinleştirilmiş görüntü", "raster", None)],
                       lambda v, p: core.Layer("Keskinleştirme kalitesi", satellite.sharpen_quality(v["r"], v["sharp"])), None, None),
     "s1": ("Radar", "Sentinel-1 hazırla", "GRD ürününü kalibre eder, ısıl gürültüyü düşer ve haritaya oturtur. Zip'i aç, .SAFE klasöründeki manifest.safe dosyasını seç. "
-           "Dağlık yerde yükseklikten gelen kayma düzeltilmez.",
+           "Dağların kayması ve yamaç parlaklığı yükseklik verisiyle düzeltilir; raster seçmezsen Copernicus 30 m verisi internetten alınır.",
            [("scene", "manifest.safe", "open", "Sentinel-1 (manifest.safe)"), ("kind", "Değer", "choice", _choices(sar.KINDS)), ("cell", "Hücre (m)", "number", 20.0),
-            ("area", "Çalışma alanı", "polygons", "Bütün görüntü")], lambda v, p: sar.sentinel1(v["scene"], p, v["kind"], v["cell"], v["area"], report=_say), "radar", None),
+            ("area", "Çalışma alanı", "polygons", "Bütün görüntü"), ("relief", "Arazi düzeltmesi", "choice", _choices(sar.RELIEF)), ("dem", "Yükseklik rasteri (deniz seviyesinden)", "raster", "İnternetten al")],
+           lambda v, p: sar.sentinel1(v["scene"], p, v["kind"], v["cell"], v["area"], relief=v["relief"], dem=v["dem"], report=_say), "radar", None),
     "despeckle": ("Radar", "Benek süz", "Radar görüntüsündeki tanecikli gürültüyü azaltır. Bakı sayısı 0 ise görüntüden bulunur.",
                   [_SAR, ("kind", "Süzgeç", "choice", [(k, k) for k in (sar.FILTERS[1], sar.FILTERS[0], *sar.FILTERS[2:])]), ("size", "Pencere (tek sayı)", "number", 7.0), ("looks", "Bakı sayısı", "number", 0.0)],
                   lambda v, p: sar.despeckle(v["r"], p, v["kind"], v["size"], v["looks"], _say), "suzulmus", None),

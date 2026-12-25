@@ -8,8 +8,9 @@ import rasterio
 from affine import Affine
 from pyproj import CRS, Transformer
 from scipy import ndimage
-from scipy.interpolate import RBFInterpolator, RegularGridInterpolator
+from scipy.interpolate import CubicHermiteSpline, RBFInterpolator, RegularGridInterpolator
 
+from . import heights
 from .core import PaftaError
 from .imagery import _crs, _image, _same_grid, tag_classes
 from .raster import NODATA, _finish, _open, _profile, _target, _windows
@@ -55,8 +56,158 @@ def _measures(path):
     return dict(sorted(out.items(), key=lambda kv: ["VV", "HH", "VH", "HV"].index(kv[0])))
 
 
-def sentinel1(path_in, path, kind="sigma0 (yer yüzeyi)", cell=20.0, area=None, noise=True, crs=None, report=lambda t: None):
-    """GRD ürününü kalibre eder, ısıl gürültüyü düşer ve haritaya oturtur. Değerler doğrusal güçtür (dB değil)."""
+class Orbit:
+    """Uydunun yörüngesinden yer noktasının görüntüdeki yeri (menzil-Doppler)."""
+
+    def __init__(self, xml):
+        root = ET.parse(xml).getroot()
+        clock = lambda text: np.datetime64(text.strip(), "ns")
+        self.start = clock(root.findtext(".//productFirstLineUtcTime"))
+        sec = lambda text: (clock(text) - self.start) / np.timedelta64(1, "ns") * 1e-9
+        rows = [(sec(o.findtext("time")), *(float(o.findtext(f"{g}/{a}")) for g in ("position", "velocity") for a in "xyz")) for o in root.iter("orbit")]
+        turn = [(sec(c.findtext("azimuthTime")), float(c.findtext("sr0")), [float(v) for v in c.findtext("srgrCoefficients").split()]) for c in root.iter("coordinateConversion") if c.findtext("sr0")]
+        if len(rows) < 4 or not turn:
+            raise PaftaError("Üründe yörünge bilgisi yok.")
+        rows, turn = np.array(sorted(rows)), sorted(turn, key=lambda c: c[0])
+        self.place = CubicHermiteSpline(rows[:, 0], rows[:, 1:4], rows[:, 4:7])
+        self.speed, self.pull = self.place.derivative(), self.place.derivative(2)
+        self.ends = rows[0, 0], rows[-1, 0]
+        self.turn_time, self.sr0, self.turn = np.array([c[0] for c in turn]), np.array([c[1] for c in turn]), np.array([c[2] for c in turn])
+        self.line, self.pixel = float(root.findtext(".//azimuthTimeInterval")), float(root.findtext(".//rangePixelSpacing"))
+
+    def ground(self, slant, t):
+        """Eğik menzil -> yer menzili (m); en yakın iki dönüşüm arasında zamana göre geçiş yapılır."""
+        i = np.clip(np.searchsorted(self.turn_time, t) - 1, 0, max(0, len(self.turn_time) - 2))
+        j = np.minimum(i + 1, len(self.turn_time) - 1)
+        run = lambda k: sum(self.turn[k, n] * (slant - self.sr0[k])**n for n in range(self.turn.shape[1]))
+        gap = np.where(j > i, self.turn_time[j] - self.turn_time[i], 1)
+        w = np.clip((t - self.turn_time[i]) / gap, 0, 1)
+        return run(i) * (1 - w) + run(j) * w
+
+    def seen(self, lon, lat, height):
+        """Boylam, enlem, elipsoit yüksekliği -> satır, sütun, uydunun yeri"""
+        p = np.stack(Transformer.from_crs(4979, 4978, always_xy=True).transform(lon, lat, height), -1)
+        t = np.full(len(p), self.turn_time.mean())
+        for _ in range(12):                       # uydu, noktaya tam yandan baktığı ana kadar kaydırılır
+            gap, v = p - self.place(t), self.speed(t)
+            step = (gap * v).sum(-1) / ((v * v).sum(-1) - (gap * self.pull(t)).sum(-1))
+            t = np.clip(t + step, *self.ends)
+            if np.abs(step).max() < 1e-9:
+                break
+        at = self.place(t)
+        slant = np.linalg.norm(p - at, axis=-1)
+        return t / self.line, self.ground(slant, t) / self.pixel, p, at
+
+
+class Relief:
+    """Arazi düzeltmesi: harita hücresi ve yükseklikten radar satır-sütunu, eğimin parlaklığa etkisi."""
+    STEP, MARGIN = 32, 3000.0
+
+    def __init__(self, orbit, crs, t, width, height, dem, looks, report):
+        cell = t.a
+        self.pad = pad = int(np.ceil(self.MARGIN / cell))      # sırtlar komşu hücrelerin üstüne düşebilir
+        self.t = t * Affine.translation(-pad, -pad)
+        self.shape = height + 2 * pad, width + 2 * pad
+        if self.shape[0] * self.shape[1] > 1.5e8:
+            raise PaftaError("Arazi düzeltmesi için alan çok büyük. Çalışma alanı seç ya da hücreyi büyüt.")
+        take = (lambda *a: heights.from_layer(dem, *a)) if dem is not None else (lambda *a: heights.download(*a, report))
+        land = take(crs, self.t, self.shape[1], self.shape[0])
+        self.known = np.isfinite(land)
+        gy, gx = (np.arange(0, n + 2 * self.STEP, self.STEP, dtype=float) for n in self.shape)
+        mx, my = np.meshgrid(self.t.c + (gx + .5) * cell, self.t.f - (gy + .5) * cell)
+        to = Transformer.from_crs(crs, 4326, always_xy=True)
+        lon, lat = to.transform(mx.ravel(), my.ravel())
+        self.gy, self.gx = gy, gx
+        lift = self._spread(heights.geoid(lon, lat).reshape(mx.shape), self.shape)
+        self.h = (np.nan_to_num(land, nan=0.0) + lift).astype("float32")
+        low, high = float(self.h.min()) - 1, float(self.h.max()) + 1
+        self.levels = np.linspace(low, high, 3)
+        node = [orbit.seen(lon, lat, np.full(len(lon), z)) for z in self.levels]
+        self.rows, self.cols = (np.stack([n[i].reshape(mx.shape) for n in node]) for i in (0, 1))
+        # yerden uyduya bakış yönü, harita eksenlerinde
+        _, _, p, at = node[1]
+        look = (at - p) / np.linalg.norm(at - p, axis=1)[:, None]
+        a, b = np.radians(lon), np.radians(lat)
+        east = np.column_stack([-np.sin(a), np.cos(a), 0 * a])
+        north = np.column_stack([-np.sin(b) * np.cos(a), -np.sin(b) * np.sin(a), np.cos(b)])
+        up = np.column_stack([np.cos(b) * np.cos(a), np.cos(b) * np.sin(a), np.sin(b)])
+        e, n, u = ((look * v).sum(1) for v in (east, north, up))
+        back = Transformer.from_crs(4326, crs, always_xy=True)
+        x1, y1 = back.transform(lon, lat + 1e-4)
+        dx, dy = x1 - mx.ravel(), y1 - my.ravel()
+        size = np.hypot(dx, dy)
+        self.look = np.stack([(e * dy + n * dx) / size, (n * dy - e * dx) / size, u]).reshape(3, *mx.shape)
+        self.looks = looks
+        self.ratio = None
+
+    def _spread(self, table, shape, r0=0, c0=0, fine=1):
+        """Kaba ızgaradaki değerler -> hücreler (fine: hücre başına bölme)"""
+        rr = (r0 + (np.arange(shape[0] * fine) + .5) / fine - .5) / self.STEP
+        cc = (c0 + (np.arange(shape[1] * fine) + .5) / fine - .5) / self.STEP
+        i, j = np.floor(rr).astype(int).clip(0, len(table) - 2), np.floor(cc).astype(int).clip(0, table.shape[1] - 2)
+        v, w = (rr - i)[:, None], (cc - j)[None]
+        g = lambda a, b: table[np.ix_(a, b)]
+        return (g(i, j) * (1 - w) + g(i, j + 1) * w) * (1 - v) + (g(i + 1, j) * (1 - w) + g(i + 1, j + 1) * w) * v
+
+    def _where(self, h, r0, c0, fine=1):
+        """Yükseklikleri verilen hücrelerin radar satır ve sütunu (üç yükseklikten ikinci derece geçiş)"""
+        shape = h.shape[0] // fine, h.shape[1] // fine
+        a, b, c = self.levels
+        k = ((h - b) * (h - c) / ((a - b) * (a - c)), (h - a) * (h - c) / ((b - a) * (b - c)), (h - a) * (h - b) / ((c - a) * (c - b)))
+        return tuple(sum(k[i] * self._spread(t[i], shape, r0, c0, fine) for i in range(3)) for t in (self.rows, self.cols))
+
+    def at(self, out):
+        """Çıktı penceresi -> satır, sütun, yüksekliği bilinen hücreler"""
+        r0, c0 = int(out.row_off) + self.pad, int(out.col_off) + self.pad
+        cut = slice(r0, r0 + int(out.height)), slice(c0, c0 + int(out.width))
+        return (*self._where(self.h[cut].astype("float64"), r0, c0), self.known[cut])
+
+    def shade(self, report):
+        """Her radar hücresine düşen eğimli yüzeyin, aynı yer düz olsaydı düşecek yüzeye oranı (Small 2011)."""
+        m, cell, fine = self.looks, self.t.a, 2
+        r, c = self.rows[1], self.cols[1]
+        self.r0, self.c0 = np.floor(self.rows.min() / m) - 2, np.floor(self.cols.min() / m) - 2
+        shape = int(self.rows.max() / m - self.r0) + 4, int(self.cols.max() / m - self.c0) + 4
+        slope, flat = np.zeros(shape[0] * shape[1]), np.zeros(shape[0] * shape[1])
+        rows = 512
+        for a in range(0, self.shape[0], rows):
+            b = min(self.shape[0], a + rows)
+            lo, hi = max(0, a - 1), min(self.shape[0], b + 1)
+            part = np.pad(self.h[lo:hi].astype("float64"), ((int(lo == a), int(hi == b)), (1, 1)), mode="edge")
+            yy = (np.arange((b - a) * fine) + .5) / fine + .5
+            xx = (np.arange(self.shape[1] * fine) + .5) / fine + .5
+            i, j = np.floor(yy).astype(int), np.floor(xx).astype(int)
+            v, w = (yy - i)[:, None], (xx - j)[None]
+            g = [part[np.ix_(i + p, j + q)] for p in (0, 1) for q in (0, 1)]
+            h = (g[0] * (1 - w) + g[1] * w) * (1 - v) + (g[2] * (1 - w) + g[3] * w) * v
+            hx = ((g[1] - g[0]) * (1 - v) + (g[3] - g[2]) * v) / cell
+            hy = -((g[2] - g[0]) * (1 - w) + (g[3] - g[1]) * w) / cell
+            e, n, u = (self._spread(t, (b - a, self.shape[1]), a, 0, fine) for t in self.look)
+            face = np.maximum(u - hx * e - hy * n, 0)
+            for total, z, weight in ((slope, h, face), (flat, np.full(h.shape, self.levels[1]), u)):
+                p, q = self._where(z, a, 0, fine)
+                p, q = (p / m - self.r0).ravel(), (q / m - self.c0).ravel()
+                i, j = np.floor(p).astype(int), np.floor(q).astype(int)
+                p, q, weight = p - i, q - j, weight.ravel()
+                for di, dj, k in ((0, 0, (1 - p) * (1 - q)), (0, 1, (1 - p) * q), (1, 0, p * (1 - q)), (1, 1, p * q)):
+                    total += np.bincount((i + di) * shape[1] + j + dj, k * weight, minlength=total.size)
+            report(f"Eğimin etkisi hesaplanıyor: %{100 * b / self.shape[0]:.0f}")
+        slope, flat = slope.reshape(shape), flat.reshape(shape)
+        full = flat > np.median(flat[flat > 0]) * .5
+        self.ratio = np.where(full, slope / np.maximum(flat, 1e-9), 1.0)
+
+    def factor(self, r, c):
+        return ndimage.map_coordinates(self.ratio, [r / self.looks - self.r0, c / self.looks - self.c0], order=1, mode="nearest")
+
+
+RELIEF = ("konum ve eğim parlaklığı", "yalnızca konum", "düzeltme yok (düz arazi)")
+
+
+def sentinel1(path_in, path, kind="sigma0 (yer yüzeyi)", cell=20.0, area=None, noise=True, crs=None, relief=RELIEF[2], dem=None, report=lambda t: None):
+    """GRD ürününü kalibre eder, ısıl gürültüyü düşer ve haritaya oturtur. Değerler doğrusal güçtür (dB değil).
+    relief: yer şeklinden gelen kaymayı (ve istenirse yamaç parlaklığını) giderir; dem verilmezse Copernicus 30 m yükseklikleri indirilir."""
+    if relief == RELIEF[0]:
+        kind = "gamma0 (bakış açısına dik)"
     files, path = _measures(path_in), _target(path)
     if not 10 <= cell <= 1000:
         raise PaftaError("Hücre boyutu 10 ile 1000 metre arasında olmalı.")
@@ -99,13 +250,23 @@ def sentinel1(path_in, path, kind="sigma0 (yer yüzeyi)", cell=20.0, area=None, 
         looks = max(1, round(cell / spacing))
         cal = {k: _grid_xml(f[1], "calibrationVector", KINDS[kind]) for k, f in files.items()}
         dark = {k: (_grid_xml(f[2], "noiseRangeVector", "noiseRangeLut") or _grid_xml(f[2], "noiseVector", "noiseLut")) if noise and f[2].is_file() else None for k, f in files.items()}
+        land = None
+        if relief != RELIEF[2]:
+            tif, xml, _ = next(iter(files.values()))
+            land = Relief(Orbit(xml.parents[1] / f"{tif.stem}.xml"), crs, t, width, height, dem, looks, report)
+            if relief == RELIEF[0]:
+                land.shade(report)
         with rasterio.open(path, "w", **_profile(width, height, t, crs, count=len(files))) as dst:
             blocks = list(_windows(width, height))
             for n, (out, _, _) in enumerate(blocks, 1):
-                yy, xx = np.mgrid[out.row_off:out.row_off + out.height, out.col_off:out.col_off + out.width]
-                at = back(np.column_stack([yy.ravel(), xx.ravel()])).reshape(*yy.shape, 2)
-                r, c = at[..., 0], at[..., 1]
-                inside = (r >= 0) & (c >= 0) & (r <= first.height - 1) & (c <= first.width - 1)
+                known = True
+                if land:
+                    r, c, known = land.at(out)
+                else:
+                    yy, xx = np.mgrid[out.row_off:out.row_off + out.height, out.col_off:out.col_off + out.width]
+                    at = back(np.column_stack([yy.ravel(), xx.ravel()])).reshape(*yy.shape, 2)
+                    r, c = at[..., 0], at[..., 1]
+                inside = known & (r >= 0) & (c >= 0) & (r <= first.height - 1) & (c <= first.width - 1)
                 res = np.full((len(files), *r.shape), NODATA)
                 if inside.any():
                     pad = looks + 2
@@ -129,12 +290,16 @@ def sentinel1(path_in, path, kind="sigma0 (yer yüzeyi)", cell=20.0, area=None, 
                             good = (part > .3).astype("float64")
                         where = [r - r0, c - c0]
                         val, ok = ndimage.map_coordinates(power, where, order=1, mode="nearest"), ndimage.map_coordinates(good, where, order=0, mode="constant") > 0
+                        if land and land.ratio is not None:
+                            tilt = land.factor(r, c)
+                            ok &= tilt > .1                    # radar gölgesi: yamaç uyduyu görmüyor
+                            val = val / np.maximum(tilt, .1)
                         res[i] = np.where(inside & ok, val, NODATA)
                 dst.write(res.astype("float32"), window=out)
                 report(f"Radar görüntüsü hazırlanıyor: %{100 * n / len(blocks):.0f}")
             for i, k in enumerate(files, 1):
                 dst.set_band_description(i, k)
-            dst.update_tags(PAFTA_RADAR=f"Sentinel-1 {kind}, doğrusal güç")
+            dst.update_tags(PAFTA_RADAR=f"Sentinel-1 {kind}, doğrusal güç; arazi: {relief}")
     finally:
         for d in opened.values():
             d.close()

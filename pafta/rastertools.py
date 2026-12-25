@@ -1,7 +1,7 @@
 """Raster araçlarının tanımları: menü, form ve çalıştırma bilgisi.
 
 Alan türleri tools.py içinde açıklanır. `fn(v, path)`; path yalnızca raster üreten araçlarda verilir."""
-from . import core, raster
+from . import core, heights, raster
 
 R = ("r", "Raster", "raster", None)
 DEM = ("r", "Yükseklik rasteri", "raster", None)
@@ -29,6 +29,8 @@ TOOLS = {
     "sample": ("Hesap", "Noktalara değer aktar", "Noktanın düştüğü hücrenin değerini tabloya ekler.",
                [R, ("v", "Nokta katmanı", "points", None)], lambda v, p: raster.sample(v["r"], v["v"]), None, None),
 
+    "download": ("Arazi", "Yükseklik verisi indir", "Çalışma alanının yükseklik rasterini internetten alır (Copernicus 30 m, bütün dünya). Ağaç ve bina yükseklikleri dahildir.",
+                 [("area", "Çalışma alanı", "polygons", None), ("cell", "Hücre (m)", "number", 30.0)], lambda v, p: heights.fetch(v["area"], p, v["cell"], core.progress[0]), "yukseklik", "terrain"),
     "slope": ("Arazi", "Eğim", "", [DEM, ("unit", "Birim", "choice", _choices(("derece", "yüzde"))),
                                     ("z", "Yükseklik çarpanı", "number", 1.0)],
               lambda v, p: raster.slope(v["r"], p, v["unit"], v["z"]), "egim", "slope"),
