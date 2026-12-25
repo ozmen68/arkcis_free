@@ -19,7 +19,7 @@ from rasterio.enums import Resampling
 from rasterio.transform import from_bounds
 from rasterio.vrt import WarpedVRT
 from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray, vtk_to_numpy
-from vtkmodules.vtkCommonCore import vtkOutputWindow, vtkPoints
+from vtkmodules.vtkCommonCore import vtkFloatArray, vtkOutputWindow, vtkPoints
 from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkImageData, vtkPolyData
 from vtkmodules.vtkRenderingCore import (vtkActor, vtkLight, vtkPolyDataMapper, vtkRenderer, vtkRenderWindow, vtkTexture,
                                          vtkWindowToImageFilter, vtkWorldPointPicker)
@@ -46,6 +46,7 @@ class Mesh:
     normals: np.ndarray = None
     size: float = 3.0
     opacity: float = 1.0
+    owner: object = None            # katmanın kimliği: düzenlemeden sonra yalnızca onun yüzleri yenilenir
 
 
 @dataclass
@@ -240,6 +241,31 @@ def _cloud(layer, crs, extent, most=2_000_000):
     return Mesh(layer.name, xyz[ok], colors=paint.astype("uint8"), size=2.0)
 
 
+def heights_of(gdf, value):
+    """Nesnelerin metre olarak yüksekliği. value: alan adı, sabit sayı ya da None."""
+    if isinstance(value, (int, float)) or not value:
+        return np.full(len(gdf), float(value or 6.0))
+    return pd.to_numeric(gdf[value], errors="coerce").to_numpy("float64", na_value=np.nan) * (3.0 if str(value).lower() in FLOORS else 1.0)
+
+
+def layer_meshes(model, layer, mode, value):
+    """Bir katmanın sahnedeki yüzleri, çizgileri ve noktaları."""
+    if cloud.is_cloud(layer):
+        found = [_cloud(layer, model.crs, model.extent)]
+    else:
+        g = layer.gdf
+        geo = (g.geometry.to_crs(model.crs) if g.crs is not None else g.geometry).values
+        near = np.flatnonzero(shapely.intersects(geo, shapely.box(*model.extent)))
+        if not len(near):
+            return []
+        paint = _rgb(layer, len(g))[near]
+        found = [extrude(model, layer, geo[near], paint.astype(float), heights_of(g, value)[near], False)] if mode == "extrude" else solid(layer, geo[near], paint)
+    found = [m for m in found if m is not None]
+    for m in found:
+        m.owner = getattr(layer, "scene_owner", id(layer))
+    return found
+
+
 def prepare(layers, crs, extent, dem=None, modes=None, detail=512, image=2048):
     """`layers`: üstten alta. `modes`: {id(katman): (gösterim, yükseklik alanı ya da sabit değer)}"""
     crs0, work = crs, scene_crs(crs, extent)
@@ -269,22 +295,7 @@ def prepare(layers, crs, extent, dem=None, modes=None, detail=512, image=2048):
         if last and dem is None and model.meshes and not model.ground.any():
             _settle(model)
         try:
-            if cloud.is_cloud(layer):
-                found = [_cloud(layer, work, extent)]
-            else:
-                g = layer.gdf
-                geo = (g.geometry.to_crs(work) if g.crs is not None else g.geometry).values
-                near = np.flatnonzero(shapely.intersects_xy(shapely.envelope(geo), 0, 0) | shapely.intersects(geo, shapely.box(*extent)))
-                if not len(near):
-                    continue
-                paint = _rgb(layer, len(g))[near]
-                if mode == "extrude":
-                    tall_ = np.full(len(near), float(value)) if isinstance(value, (int, float)) else \
-                        pd.to_numeric(g[value], errors="coerce").to_numpy("float64", na_value=np.nan)[near] if value else np.full(len(near), 6.0)
-                    found = [extrude(model, layer, geo[near], paint.astype(float), tall_, str(value).lower() in FLOORS)]
-                else:
-                    found = solid(layer, geo[near], paint)
-            model.meshes += [m for m in found if m is not None]
+            model.meshes += layer_meshes(model, layer, mode, value)
         except PaftaError as exc:
             model.errors.append(str(exc))
     if dem is None and model.meshes and not model.ground.any():
@@ -376,22 +387,51 @@ class Scene:
         self.light = vtkLight()
         self.light.SetLightTypeToSceneLight()
         self.renderer.AddLight(self.light)
-        self.model, self.actors, self.scale = None, {}, 1.0
+        self.model, self.actors, self.extra, self.scale = None, {}, {}, 1.0
         self.focus, self.distance, self.turn, self.tilt = [0.0, 0.0, 0.0], 1000.0, 0.0, 40.0
+        self.shadows, self._map = False, None
         self.sun(315, 45)
 
     def close(self):
         self.window.Finalize()
 
     def load(self, model):
-        for a in self.actors.values():
+        for a in [*self.actors.values(), *self.extra.values()]:
             self.renderer.RemoveActor(a)
         self.model, self.actors = model, {}
         for i, m in enumerate([_ground_mesh(model), *model.meshes]):
-            self.actors[i, m.name] = self._actor(m, model.texture if i == 0 else None)
+            self.actors[i, m.owner] = self._actor(m, model.texture if i == 0 else None)
         for a in self.actors.values():
             self.renderer.AddActor(a)
+        self.extra = {}
+        self._map = None
         self.exaggerate(self.scale)
+
+    def swap(self, owner, meshes):
+        """Bir katmanın yüzlerini yenileriyle değiştirir."""
+        for k in [k for k in self.actors if k[0] and k[1] == owner]:
+            self.renderer.RemoveActor(self.actors.pop(k))
+        self.model.meshes = [m for m in self.model.meshes if m.owner != owner] + meshes
+        start = max(k[0] for k in self.actors) + 1
+        for i, m in enumerate(meshes, start):
+            a = self.actors[i, owner] = self._actor(m)
+            a.SetScale(1, 1, self.scale)
+            self.renderer.AddActor(a)
+        self._map = None
+
+    def overlay(self, name, mesh=None):
+        """Seçim ve çizim önizlemesi gibi geçici çizimler; gölge düşürmez."""
+        old = self.extra.pop(name, None)
+        if old is not None:
+            self.renderer.RemoveActor(old)
+        if mesh is not None:
+            a = self.extra[name] = self._actor(mesh)
+            a.SetScale(1, 1, self.scale)
+            a.GetProperty().LightingOff()
+            a.GetMapper().SetResolveCoincidentTopologyToPolygonOffset()
+            a.GetMapper().SetRelativeCoincidentTopologyPolygonOffsetParameters(-4, -4)
+            a.GetMapper().SetRelativeCoincidentTopologyLineOffsetParameters(-4, -4)
+            self.renderer.AddActor(a)
 
     def _actor(self, m, texture=None):
         data, pts = vtkPolyData(), vtkPoints()
@@ -437,13 +477,17 @@ class Scene:
     # --- görünüm
     def exaggerate(self, k):
         self.scale = float(k)
-        for a in self.actors.values():
+        for a in [*self.actors.values(), *self.extra.values()]:
             a.SetScale(1, 1, self.scale)
+        self._map = None
 
     def sun(self, way, up):
+        self.way_up = (float(way), float(up))
         a, b = np.radians(way), np.radians(up)
-        self.light.SetPosition(np.cos(b) * np.sin(a), np.cos(b) * np.cos(a), np.sin(b))
+        self.ray = np.array([np.cos(b) * np.sin(a), np.cos(b) * np.cos(a), np.sin(b)])      # güneşe doğru
+        self.light.SetPosition(*self.ray)
         self.light.SetFocalPoint(0, 0, 0)
+        self._map = None
 
     def reset(self):
         x0, y0, x1, y1 = self.model.extent
@@ -489,6 +533,9 @@ class Scene:
 
     def image(self, w, h):
         """h × w × 3 uint8, üstten alta."""
+        shade = self.shadows and self.model is not None
+        if shade and self._map is None:
+            self._map = self._sun_map()
         self.window.SetSize(int(w), int(h))
         self._camera()
         self.window.Render()
@@ -500,7 +547,66 @@ class Scene:
         grab.Update()
         out = grab.GetOutput()
         cols, rows, _ = out.GetDimensions()
-        return np.ascontiguousarray(vtk_to_numpy(out.GetPointData().GetScalars()).reshape(rows, cols, -1)[::-1, :, :3])
+        img = np.ascontiguousarray(vtk_to_numpy(out.GetPointData().GetScalars()).reshape(rows, cols, -1)[::-1, :, :3])
+        return self._shade(img) if shade else img
+
+    # --- gölge: sahne bir kez güneşten çizilir; ekrandaki her nokta güneşten görünüyor mu diye o derinliğe bakılır
+    def _depth(self):
+        """Son çizimin derinliği (0 yakın, 1 boş), alttan üste satırlar; ve dünya -> görüntü matrisi."""
+        w, h = self.window.GetSize()
+        z = vtkFloatArray()
+        self.window.GetZbufferData(0, 0, w - 1, h - 1, z)
+        m = self.renderer.GetActiveCamera().GetCompositeProjectionTransformMatrix(w / h, 0, 1)
+        return vtk_to_numpy(z).reshape(h, w).copy(), np.array([[m.GetElement(i, j) for j in range(4)] for i in range(4)])
+
+    def _sun_map(self, size=3072):
+        for a in self.extra.values():
+            a.VisibilityOff()
+        b = np.array(self.renderer.ComputeVisiblePropBounds())
+        mid, reach = (b[::2] + b[1::2]) / 2, float(np.linalg.norm(b[1::2] - b[::2])) / 2 * 1.01
+        c = self.renderer.GetActiveCamera()
+        self.window.SetSize(size, size)
+        c.ParallelProjectionOn()
+        c.SetParallelScale(reach)
+        c.SetPosition(*(mid + self.ray * 2 * reach))
+        c.SetFocalPoint(*mid)
+        c.SetViewUp(*((0, 1, 0) if self.ray[2] > .99 else (0, 0, 1)))
+        c.SetClippingRange(reach * .9, reach * 3.1)
+        self.window.Render()
+        found = *self._depth(), 2 * reach / size, 2.2 * reach       # hücre boyu ve derinlik aralığı (sahne birimi)
+        c.ParallelProjectionOff()
+        for a in self.extra.values():
+            a.VisibilityOn()
+        return found
+
+    def _shade(self, img):
+        seen, m, cell, deep = self._map
+        z, view = self._depth()
+        h, w = z.shape
+        y, x = np.mgrid[:h, :w].astype("float32")
+        ndc = np.stack([(x + .5) / w * 2 - 1, (y + .5) / h * 2 - 1, z, np.ones_like(z)], -1)
+        p = ndc @ np.linalg.inv(view).T.astype("float64")
+        p = p[..., :3] / p[..., 3:]
+        # yüzün güneşe bakışı: komşu piksellerin konumundan
+        near = lambda a, b: np.where((np.abs(a).sum(-1) < np.abs(b).sum(-1))[..., None], a, b)
+        dx, dy = np.diff(p, axis=1, append=p[:, -1:]), np.diff(p, axis=0, append=p[-1:])
+        gx, gy = near(dx, np.roll(dx, 1, 1)), near(dy, np.roll(dy, 1, 0))
+        n = np.cross(gx, gy)
+        n /= np.maximum(np.linalg.norm(n, axis=-1, keepdims=True), 1e-12)
+        face = np.clip(n @ self.ray, 0, 1)
+        q = (p + n * cell * 1.5) @ m[:3, :3].T + m[:3, 3]            # paralel izdüşüm: bölme gerekmez
+        size = len(seen)
+        u, v = (q[..., 0] + 1) / 2 * size - .5, (q[..., 1] + 1) / 2 * size - .5
+        slope = np.sqrt(1 - face**2) / np.maximum(face, .15)
+        limit = q[..., 2] - (cell * (1 + 1.5 * slope)) / deep
+        u0, v0 = np.floor(u).astype(int), np.floor(v).astype(int)
+        fu, fv, dark = u - u0, v - v0, np.zeros(z.shape)
+        for a, wa in ((0, 1 - fu), (1, fu)):
+            for b, wb in ((0, 1 - fv), (1, fv)):
+                dark += wa * wb * (seen[np.clip(v0 + b, 0, size - 1), np.clip(u0 + a, 0, size - 1)] < limit)
+        dark[z >= 1] = 0
+        k = 1 - dark * (1 - .35 / (.35 + .75 * face))                # gölgede yalnızca ortam ışığı kalır
+        return np.ascontiguousarray((img * k[::-1, :, None]).astype("uint8"))
 
     def pick(self, x, y, h):
         """Ekrandaki noktanın sahne sistemindeki x, y, z değeri; gökyüzünde None."""
@@ -512,6 +618,27 @@ class Scene:
         q = p.GetPickPosition()
         o = self.model.origin
         return q[0] + o[0], q[1] + o[1], q[2] / self.scale + o[2]
+
+    def ray_at(self, x, y, w, h):
+        """Ekran noktasından çıkan ışın: başlangıç ve yön (sahne sisteminde, abartısız)."""
+        focus, eye = self.eye()
+        eye = np.array(self.renderer.GetActiveCamera().GetPosition())
+        f = np.array(focus) - eye
+        f /= np.linalg.norm(f)
+        right = np.cross(f, [0, 0, 1])
+        right /= max(np.linalg.norm(right), 1e-9)
+        k = np.tan(np.radians(15))
+        d = f + right * (2 * x / w - 1) * k * w / h + np.cross(right, f) * (1 - 2 * y / h) * k
+        flat = np.array([1, 1, 1 / self.scale])
+        return eye * flat + self.model.origin, d * flat
+
+    def state(self):
+        return {"focus": list(self.focus), "distance": self.distance, "turn": self.turn, "tilt": self.tilt, "sun": self.way_up}
+
+    def restore(self, s):
+        self.focus, self.distance, self.turn, self.tilt = list(s["focus"]), s["distance"], s["turn"] % 360, s["tilt"]
+        if tuple(s["sun"]) != tuple(self.way_up):
+            self.sun(*s["sun"])
 
     def export(self, path):
         """glTF: Blender, tarayıcı ve diğer 3B programlarda açılır."""

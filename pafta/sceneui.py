@@ -5,13 +5,15 @@ from pathlib import Path
 import numpy as np
 import rasterio
 import shapely
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QMainWindow, QPushButton,
-                               QScrollArea, QSlider, QSplitter, QVBoxLayout, QWidget)
+from pyproj import Transformer
+from PySide6.QtCore import QDate, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QImage, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QListWidget, QMainWindow,
+                               QPushButton, QScrollArea, QSlider, QSplitter, QToolBar, QVBoxLayout, QWidget)
 
-from . import cloud, core, scene3d, surface, tools
+from . import cloud, core, flight, scene3d, surface, tools
 from .core import PaftaError
+from .sceneedit import MODES, Editor, describe
 from .widgets import CheckList
 
 DETAIL = {"Düşük": (256, 1024), "Orta": (512, 2048), "Yüksek": (1024, 4096)}
@@ -34,11 +36,11 @@ def heights(layers):
 class View(QWidget):
     """Sahnenin göründüğü alan. Sol tuş döndürür, sağ ya da orta tuş kaydırır, tekerlek yakınlaştırır."""
 
-    picked = Signal(object)
+    picked = Signal(object, object)
 
     def __init__(self, scene):
         super().__init__()
-        self.scene, self.img, self.cost = scene, None, 0.0
+        self.scene, self.img, self.cost, self.editor = scene, None, 0.0, None
         self._at = self._start = None
         self.setMinimumSize(320, 240)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -59,6 +61,12 @@ class View(QWidget):
         self.update()
         if quick:
             self.fine.start()
+
+    def at(self, x, y):
+        """Pencere noktasının sahnedeki yeri; gökyüzünde None."""
+        self.draw()
+        k = self.img.width() / max(self.width(), 1)
+        return self.scene.pick(x * k, y * k, self.img.height())
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -89,8 +97,12 @@ class View(QWidget):
 
     def mousePressEvent(self, e):
         self._at = self._start = e.position()
+        if self.editor and self.scene.model and e.button() == Qt.LeftButton and self.editor.press(e.position().x(), e.position().y(), e.modifiers()):
+            self._at = self._start = None
 
     def mouseMoveEvent(self, e):
+        if self.editor and self.editor.pull(e.position().x(), e.position().y()):
+            return
         if self._at is None or self.scene.model is None:
             return
         d = e.position() - self._at
@@ -102,11 +114,17 @@ class View(QWidget):
         self.draw(quick=True)
 
     def mouseReleaseEvent(self, e):
+        if self.editor and self.editor.release():
+            return
         if self._start is not None and (e.position() - self._start).manhattanLength() < 4 and e.button() == Qt.LeftButton and self.scene.model:
-            self.draw()
-            k = self.img.width() / max(self.width(), 1)
-            self.picked.emit(self.scene.pick(e.position().x() * k, e.position().y() * k, self.img.height()))
+            self.picked.emit(self.at(e.position().x(), e.position().y()), e.modifiers())
         self._at = self._start = None
+
+    def mouseDoubleClickEvent(self, e):
+        if self.editor and self.editor.points:
+            self.editor.finish()
+        else:
+            self.mousePressEvent(e)
 
     def wheelEvent(self, e):
         if self.scene.model is not None:
@@ -114,6 +132,8 @@ class View(QWidget):
             self.draw(quick=True)
 
     def keyPressEvent(self, e):
+        if self.editor and self.scene.model and self.editor.key(e):
+            return None
         step = {Qt.Key_Left: (-8, 0), Qt.Key_Right: (8, 0), Qt.Key_Up: (0, 5), Qt.Key_Down: (0, -5)}.get(e.key())
         if self.scene.model is None or not (step or e.key() in (Qt.Key_Plus, Qt.Key_Equal, Qt.Key_Minus)):
             return super().keyPressEvent(e)
@@ -122,6 +142,7 @@ class View(QWidget):
         else:
             self.scene.zoom(1.2 if e.key() == Qt.Key_Minus else 0.83)
         self.draw(quick=True)
+        return None
 
 
 class SceneWindow(QMainWindow):
@@ -133,8 +154,11 @@ class SceneWindow(QMainWindow):
         self.setWindowTitle("3B sahne")
         self.resize(1200, 760)
         self.view = View(self.scene)
-        self.view.picked.connect(self.show_point)
-        self.hint = QLabel("Sol tuş döndürür, sağ tuş kaydırır, tekerlek yakınlaştırır. Bir yere tıklayınca koordinatı görünür.", wordWrap=True)
+        self.rows = []
+        self.editor = self.view.editor = Editor(self)
+        self.view.picked.connect(self.editor.click)
+        self.hint = QLabel(MODES[0][2], wordWrap=True)
+        self.tools()
         self.dem, self.detail = QComboBox(), QComboBox()
         self.detail.addItems(DETAIL)
         self.detail.setCurrentIndex(1)
@@ -143,17 +167,29 @@ class SceneWindow(QMainWindow):
         self.way, self.up = QSlider(Qt.Horizontal, minimum=0, maximum=359, value=315), QSlider(Qt.Horizontal, minimum=5, maximum=90, value=45)
         for s in (self.way, self.up):
             s.valueChanged.connect(lambda _: (self.scene.sun(self.way.value(), self.up.value()), self.view.draw(quick=True)))
+        self.shade = QCheckBox("Gölgeleri göster")
+        self.shade.toggled.connect(self.show_shadows)
+        self.day = QDateEdit(QDate.currentDate(), calendarPopup=True, displayFormat="dd.MM.yyyy")
+        self.hour = QSlider(Qt.Horizontal, minimum=0, maximum=24 * 12 - 1, value=12 * 12)
+        self.clock = QLabel("Güneşi elle ayarlıyorsun. Saati kaydırırsan gerçek konumuna gelir.", wordWrap=True)
+        self.hour.valueChanged.connect(lambda _: self.sun_time())
+        self.day.dateChanged.connect(lambda _: self.sun_time())
         for w in (self.dem, self.detail):
             w.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             w.setMinimumContentsLength(8)
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
-        for text, w in (("Yükseklik", self.dem), ("Ayrıntı", self.detail), ("Düşey abartı", self.tall), ("Işık yönü", self.way), ("Işık yüksekliği", self.up)):
+        for text, w in (("Yükseklik", self.dem), ("Ayrıntı", self.detail), ("Düşey abartı", self.tall), ("Güneş yönü", self.way), ("Güneş yüksekliği", self.up), ("Tarih", self.day), ("Saat", self.hour)):
             form.addRow(text, w)
-        self.rows, self.table = [], QVBoxLayout()
+        self.table = QVBoxLayout()
         panel = QWidget()
         box = QVBoxLayout(panel)
+        box.addWidget(self.chosen_panel())
         box.addLayout(form)
+        box.addWidget(self.clock)
+        box.addWidget(self.shade)
+        self.movie = FlightPanel(self)
+        box.addWidget(self.movie)
         box.addWidget(QLabel("<b>Katmanlar</b>"))
         box.addLayout(self.table)
         for text, fn in (("Sahneyi yenile", self.rebuild), ("Bakışı sıfırla", self.reset), ("Kuzeye döndür", self.north), ("Tepeden bak", self.top)):
@@ -226,6 +262,8 @@ class SceneWindow(QMainWindow):
         """Haritanın şimdiki görünümünü ve katmanlarını sahneye taşır."""
         self.fill()
         layers = [l.snapshot() for l in self.host.layers]
+        for new, old in zip(layers, self.host.layers):
+            new.scene_owner = id(old)
         modes = {id(new): (m.currentData(), f.currentData()) for old, new in zip(self.host.layers, layers) for l, m, f in self.rows if l is old}
         crs, extent, dem = self.host.crs, self.host.canvas.extent(), self.dem.currentData()
         detail, image = DETAIL[self.detail.currentText()]
@@ -239,9 +277,101 @@ class SceneWindow(QMainWindow):
         else:       # görünüm değiştiyse odak yeni alanın dışında kalmasın
             self.scene.pan(0, 0, 1)
             self.scene.zoom(1)
-        self.view.draw()
+        self.editor.cancel()
         if model.errors:
             self.host.error("\n\n".join(model.errors))
+
+    # --- düzenleme
+    def tools(self):
+        bar = QToolBar("Düzenleme", movable=False)
+        group = QActionGroup(self)
+        self.modes = {}
+        for key, text, tip in MODES:
+            a = self.modes[key] = QAction(text, self, checkable=True, toolTip=tip)
+            a.triggered.connect(lambda _=False, k=key: self.editor.set_mode(k))
+            group.addAction(a)
+            bar.addAction(a)
+        self.modes["gez"].setChecked(True)
+        bar.addSeparator()
+        for text, tip, fn in (("Geri al", "Ctrl+Z", lambda: self.editor.undo()), ("Yinele", "Ctrl+Y", lambda: self.editor.undo(True)), ("Sil", "Delete", lambda: self.editor.delete())):
+            bar.addAction(QAction(text, self, toolTip=tip, triggered=lambda _=False, f=fn: f()))
+        self.addToolBar(bar)
+
+    def chosen_panel(self):
+        self.about, self.new_height = QLabel(wordWrap=True, textInteractionFlags=Qt.TextSelectableByMouse), QDoubleSpinBox(minimum=0.1, maximum=2000, value=9, decimals=2, suffix=" m")
+        self.new_height.setToolTip("Çizilecek binanın ya da seçili binaların yüksekliği")
+        self.new_height.valueChanged.connect(self._new_height)
+        self.apply = QPushButton("Seçiliye uygula", clicked=lambda: self.editor.set_height(self.new_height.value()))
+        part = QWidget()
+        form = QFormLayout(part)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        form.addRow("Bina yüksekliği", self.new_height)
+        form.addRow(self.apply)
+        form.addRow(self.about)
+        self.apply.setEnabled(False)
+        return part
+
+    def _new_height(self, v):
+        self.editor.tall = v
+        if self.editor.points:
+            self.editor.preview()
+            self.view.draw()
+
+    def tell(self, text):
+        self.hint.setText(text)
+        self.statusBar().showMessage(text)
+
+    def show_chosen(self):
+        found = self.editor.chosen()
+        count = sum(len(r) for *_, r in found)
+        self.apply.setEnabled(any(m == "extrude" for _, m, _, _ in found))
+        if count == 1:
+            layer, mode, field, rows = found[0]
+            self.about.setText(describe(layer, rows[0]))
+            if mode == "extrude" and self.editor.drag is None:
+                h = scene3d.heights_of(layer.gdf.iloc[rows], field)[0]
+                if np.isfinite(h) and h > 0:
+                    self.new_height.setValue(h)
+        else:
+            self.about.setText(f"{count} nesne seçili" if count else "")
+
+    def use_field(self, layer, field, mode=None):
+        """Katman satırında yükseklik alanını (ve gösterimi) seçer; alan yeniyse listeye ekler."""
+        for l, m, f in self.rows:
+            if l is layer:
+                if mode:
+                    m.setCurrentIndex(max(0, m.findData(mode)))
+                if field is not None:
+                    if f.findData(field) < 0:
+                        f.addItem(str(field), field)
+                    f.setCurrentIndex(f.findData(field))
+
+    # --- güneş
+    def show_shadows(self, on):
+        self.scene.shadows = on
+        self.view.draw()
+
+    def place_on_earth(self):
+        x0, y0, x1, y1 = self.scene.model.extent
+        return Transformer.from_crs(self.scene.model.crs, 4326, always_xy=True).transform((x0 + x1) / 2, (y0 + y1) / 2)
+
+    def sun_time(self):
+        if self.scene.model is None:
+            return
+        hour = self.hour.value() / 12
+        way, up = flight.sun_at(*self.place_on_earth(), self.day.date().toPython(), hour)
+        text = f"{int(hour):02d}.{round(hour % 1 * 60):02d}"
+        if up < 1:
+            self.clock.setText(f"Saat {text}: güneş ufkun altında ya da tam ufukta.")
+        else:
+            self.clock.setText(f"Saat {text} (bilgisayarının saat dilimi): güneş yönü {way:.0f}°, yüksekliği {up:.0f}°.")
+        for s, v in ((self.way, round(way) % 360), (self.up, round(up))):
+            s.blockSignals(True)
+            s.setValue(v)
+            s.blockSignals(False)
+        self.scene.sun(way, max(up, 1))
+        self.view.draw(quick=self.hour.isSliderDown())
 
     def reset(self):
         if self.scene.model:
@@ -293,9 +423,200 @@ class SceneWindow(QMainWindow):
 
     def closeEvent(self, e):
         self.view.fine.stop()
+        self.movie.stop()
         self.scene.close()
         self.scene.model = None
         super().closeEvent(e)
+
+
+class FlightPanel(QWidget):
+    """Kamera kareleri, oynatma ve video kaydı."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win, self.frames, self.shots, self.film, self.at = win, [], [], None, 0
+        self.list = QListWidget(maximumHeight=96)
+        self.list.itemDoubleClicked.connect(lambda _: self.go(self.list.currentRow()))
+        self.list.setToolTip("Çift tık bakışı o kareye götürür")
+        self.seconds = QDoubleSpinBox(minimum=0.5, maximum=60, value=4, singleStep=0.5, decimals=1, suffix=" sn")
+        self.seconds.setToolTip("Kareler arasındaki süre")
+        self.above = QDoubleSpinBox(minimum=2, maximum=5000, value=80, decimals=0, suffix=" m")
+        self.above.setToolTip("Hat boyunca uçarken zeminden yükseklik")
+        self.timer = QTimer(self, interval=1000 // flight.FPS, timeout=self.step)
+        box = QVBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.addWidget(QLabel("<b>Animasyon</b>"))
+        box.addWidget(self.list)
+        for row in ((("Kare ekle", self.add), ("Kareyi sil", self.drop)), (("Çevresinde dön", self.orbit), ("Hat boyunca uç", self.along))):
+            line = QHBoxLayout()
+            for text, fn in row:
+                line.addWidget(QPushButton(text, clicked=lambda _=False, f=fn: f()))
+            box.addLayout(line)
+        form = QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        form.addRow("Kareler arası", self.seconds)
+        form.addRow("Uçuş yüksekliği", self.above)
+        box.addLayout(form)
+        line = QHBoxLayout()
+        self.play, self.save = QPushButton("Oynat", clicked=lambda: self.toggle()), QPushButton("Videoya kaydet…", clicked=lambda: self.record())
+        line.addWidget(self.play)
+        line.addWidget(self.save)
+        box.addLayout(line)
+
+    def add(self):
+        if self.win.scene.model is None:
+            return
+        self.frames.append(self.win.scene.state())
+        self.shots = []
+        self.fill()
+
+    def drop(self):
+        i = self.list.currentRow()
+        if self.frames:
+            self.frames.pop(i if i >= 0 else -1)
+        self.shots = []
+        self.fill()
+
+    def fill(self):
+        self.list.clear()
+        for i, f in enumerate(self.frames, 1):
+            self.list.addItem(f"{i}. bakış: yön {f['turn']:.0f}°, uzaklık {f['distance']:.0f} m")
+
+    def go(self, i):
+        self.win.scene.restore(self.frames[i])
+        self.win.view.draw()
+
+    def _path(self, make):
+        try:
+            self.shots, self.at = make(), 0
+        except PaftaError as exc:
+            self.win.host.error(str(exc))
+            return False
+        return True
+
+    def orbit(self):
+        if self.win.scene.model is not None and self._path(lambda: flight.orbit(self.win.scene.state())):
+            self.start()
+
+    def along(self):
+        """Haritada seçili çizgi boyunca uçar."""
+        scene, layer = self.win.scene, self.win.host.current()
+        if scene.model is None:
+            return
+        if layer is None or layer.kind != "vector" or layer.geometry_name() != "Çizgi" or not len(layer.gdf):
+            return self.win.host.error("Ana penceredeki listeden bir çizgi katmanı seç. Katmanda seçili çizgi varsa onun, yoksa ilk çizginin üzerinden uçulur.")
+
+        def make():
+            gdf = layer.gdf[layer.selected] if layer.selected.any() else layer.gdf
+            g = (gdf.geometry.to_crs(scene.model.crs) if gdf.crs is not None else gdf.geometry).iloc[0]
+            g = max(shapely.get_parts(shapely.line_merge(shapely.force_2d(g))), key=shapely.length)
+            g = g.intersection(shapely.box(*scene.model.extent))
+            if g.is_empty:
+                raise PaftaError("Çizgi sahnenin dışında kalıyor. Haritada çizginin olduğu yere gidip sahneyi yenile.")
+            g = max(shapely.get_parts(g), key=shapely.length)
+            speed = max(self.above.value() * .5, 8)
+            return flight.along(scene.model, shapely.get_coordinates(g), scene.state(), float(np.clip(g.length / speed, 6, 90)), self.above.value())
+        if self._path(make):
+            self.start()
+
+    def start(self):
+        if self.at >= len(self.shots) - 1:
+            self.at = 0
+        self.clock = time.perf_counter() - self.at / flight.FPS
+        self.timer.start()
+        self.play.setText("Durdur")
+
+    def stop(self):
+        self.timer.stop()
+        self.play.setText("Oynat")
+        if self.film is not None:
+            film, self.film = self.film, None
+            film.close(keep=False)
+
+    def toggle(self):
+        if self.timer.isActive():
+            return self.stop()
+        if not self.shots and not self._path(lambda: flight.between(self.frames, self.seconds.value())):
+            return None
+        return self.start()
+
+    def step(self):
+        """Oynatırken gerçek zamana uyar; yavaş bilgisayarda kare atlar."""
+        self.at = int((time.perf_counter() - self.clock) * flight.FPS)
+        if self.at >= len(self.shots):
+            self.at = len(self.shots) - 1
+            self.stop()
+        self.win.scene.restore(self.shots[self.at])
+        self.win.view.draw(quick=self.timer.isActive())
+
+    def record(self, path=None, size=(1280, 720)):
+        """Kareleri sırayla çizip dosyaya yazar; pencere bu sırada yanıt verir."""
+        if self.film is not None or self.win.scene.model is None:
+            return
+        self.timer.stop()
+        self.play.setText("Oynat")
+        if not self.shots and not self._path(lambda: flight.between(self.frames, self.seconds.value())):
+            return
+        path = path or QFileDialog.getSaveFileName(self, "Videoyu kaydet", "ucus.mp4", "MP4 video (*.mp4);;GIF animasyonu (*.gif)")[0]
+        if not path:
+            return
+        path = Path(path)
+        path = path if path.suffix.lower() in (".mp4", ".gif") else path.with_name(path.name + ".mp4")
+        gif = path.suffix.lower() == ".gif"
+        try:
+            self.film = flight.Film(path, *((640, 360) if gif else size), 10 if gif else flight.FPS)
+        except PaftaError as exc:
+            return self.win.host.error(str(exc))
+        self.left = self.shots[::round(flight.FPS / 10)] if gif else list(self.shots)
+        self.many, self.keep = len(self.left), self.win.scene.state()
+        self.save.setText("Kaydı durdur")
+        self.save.clicked.disconnect()
+        self.save.clicked.connect(lambda: self.done(False))
+        QTimer.singleShot(0, self.write)
+
+    def write(self):
+        if self.film is None:
+            return
+        if not self.left:
+            return self.done(True)
+        scene = self.win.scene
+        try:
+            scene.restore(self.left.pop(0))
+            img = scene.image(*self.film.size)
+            if scene.model.credit:
+                img = _signed(img, scene.model.credit)
+            self.film.add(img)
+        except PaftaError as exc:
+            self.done(False)
+            return self.win.host.error(str(exc))
+        self.win.tell(f"Video hazırlanıyor: %{100 * (self.many - len(self.left)) / self.many:.0f}")
+        QTimer.singleShot(0, self.write)
+
+    def done(self, keep):
+        film, self.film = self.film, None
+        self.save.setText("Videoya kaydet…")
+        self.save.clicked.disconnect()
+        self.save.clicked.connect(lambda: self.record())
+        if film is None:
+            return
+        try:
+            film.close(keep)
+        except PaftaError as exc:
+            self.win.host.error(str(exc))
+        self.win.scene.restore(self.keep)
+        self.win.view.draw()
+        self.win.tell(f"Video kaydedildi: {film.path}" if keep else "Kayıt durduruldu, dosya yazılmadı.")
+
+
+def _signed(img, text):
+    """Altlık kaynağını kareye yazar."""
+    h, w = img.shape[:2]
+    q = QImage(img.data, w, h, 3 * w, QImage.Format_RGB888).copy()
+    p = QPainter(q)
+    p.setPen(QColor("#22303c"))
+    p.drawText(q.rect().adjusted(8, 0, -8, -6), Qt.AlignRight | Qt.AlignBottom, text)
+    p.end()
+    return np.frombuffer(q.constBits(), "uint8").reshape(h, q.bytesPerLine())[:, :3 * w].reshape(h, w, 3).copy()
 
 
 # --- kesit -----------------------------------------------------------------------------
