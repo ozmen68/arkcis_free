@@ -97,7 +97,7 @@ class Library(QDialog):
         self.accept()
         if key == "sinir":
             return self.host.modes["outline"].trigger()
-        return self.host.run_tool({"arazi": "image_land", "agac": "image_trees", "bina": "image_buildings"}[key])
+        return self.host.run_tool({"arazi": "image_land", "agac": "image_trees", "arac": "image_cars", "bina": "image_buildings"}[key])
 
     def tune(self, key):
         self.accept()

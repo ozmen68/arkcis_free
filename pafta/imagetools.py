@@ -2,6 +2,8 @@
 import re
 from pathlib import Path
 
+import numpy as np
+
 from . import buildings, changes, classtools, core, deep, imagery, sar, satellite, spectra, zoo
 
 R = ("r", "Görüntü", "raster", None)
@@ -51,6 +53,13 @@ def _trees(v):
         from . import outline
         got, _ = outline.refine(v["r"], core.Layer("ağaçlar", got), bands=bands, report=say)
     return _by_class(got, v["r"].name + " - ağaçlar")
+
+
+def _cars(v):
+    got = deep.detect(v["r"], zoo.path("arac"), v["confidence"], "kutu", cell=v["cell"], area=v["area"], bands=_band_list(v["bands"]), report=lambda t: core.progress[0](t))
+    if len(got):        # araç olamayacak kadar küçük kutular (tabela, bank, park işareti)
+        got = got[np.maximum(got["en_m"], got["boy_m"]) >= v["least"]].reset_index(drop=True)
+    return _by_class(got, v["r"].name + " - araçlar")
 
 
 def _buildings(v):
@@ -239,6 +248,10 @@ TOOLS = {
               [R, ("bands", "Kırmızı, yeşil, mavi bantlar", "text", "1, 2, 3"), ("confidence", "En az güven (%, 0: 30)", "number", 0.0), ("area", "Çalışma alanı", "polygons", "Bütün görüntü"),
                ("shape", "Sonuç", "choice", _choices(("kutu", "taç sınırı"))), ("cell", "Hücre (m, 0: 10 cm)", "number", 0.0)],
               lambda v, p: _trees(v), None, None),
+    "cars": ("Derin öğrenme", "Hazır model: araç bul", "Örnek gerekmez. Drone ve hava görüntüsünde otomobilleri ve ağır taşıtları tek tek bulur. Görüntünün hücresi 15 cm ya da daha ince olmalı.",
+             [R, ("bands", "Kırmızı, yeşil, mavi bantlar", "text", "1, 2, 3"), ("confidence", "En az güven (%, 0: 40)", "number", 0.0), ("least", "En küçük uzunluk (m)", "number", 3.3),
+              ("area", "Çalışma alanı", "polygons", "Bütün görüntü"), ("cell", "Hücre (m, 0: 12,5 cm)", "number", 0.0)],
+             lambda v, p: _cars(v), None, None),
     "outline": ("Derin öğrenme", "Hazır model: nesne sınırlarını çıkar", "Kutu, kaba alan ya da nokta katmanındaki her nesnenin sınırını görüntüden çıkarır (Meta, SAM 2.1). Öznitelikler korunur.",
                 [R, ("v", "Kutular, alanlar ya da noktalar", "vector", None), ("bands", "Kırmızı, yeşil, mavi bantlar", "text", "1, 2, 3"),
                  ("width", "Noktalar için yaklaşık nesne boyu (m, 0: kendiliğinden)", "number", 0.0)],

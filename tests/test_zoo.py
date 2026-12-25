@@ -74,7 +74,8 @@ def smart(monkeypatch):
 
 def test_catalogue_is_pinned():
     for e in zoo.ALL.values():
-        assert len(e.revision) == 40 and len(e.sha256) == 64 and e.url.startswith("https://huggingface.co/") and e.revision in e.url
+        own = e.url.startswith("https://raw.githubusercontent.com/ozmen68/arkcis_free/")
+        assert len(e.sha256) == 64 and e.size > 1e6 and e.revision in e.url and len(e.revision) == 40 and (own or e.url.startswith("https://huggingface.co/"))
         assert e.licence and e.credit and e.limits
 
 
@@ -312,3 +313,24 @@ def test_cut_keeps_boxes_on_their_objects():
     s = SimpleNamespace(images=[im[:, 150:438, 200:488]], known=[np.ones((288, 288), bool)], items=[np.array([[130., 70, 60, 40, 0]])])
     a, ok, box, _ = tune._cut(s, 0)
     assert ok.sum() == 288 * 288 and a[0, int(box[0, 1]) + 2, int(box[0, 0]) + 2] == 200
+
+
+def test_car_model(tmp_path, scene, monkeypatch):
+    torch = pytest.importorskip("torch")
+    torch.manual_seed(0)
+    mean, std = [100.0] * 3, [50.0] * 3
+    net = nets.unet34(7, mean, std, True).eval()
+    half = {k: v.half() if v.is_floating_point() else v for k, v in net.state_dict().items()}
+    torch.save({"net": half, "mean": mean, "std": std, "threshold": .4}, tmp_path / "t")
+    _fake(monkeypatch, "arac", tmp_path / "t")
+    model = zoo.install("arac", source=tmp_path / "t")
+    x = np.random.default_rng(0).integers(0, 255, (1, 3, 128, 128)).astype("float32")
+    with torch.no_grad():
+        want = net(torch.from_numpy(x)).numpy()
+    assert deep.Model(model).run(x)[0] == pytest.approx(want, abs=.02) and deep.Model(model).info["cell"] == .125
+    out = np.zeros((1, 7, 160, 160), "float32")       # tek otomobil: merkez hücresi (60, 80)
+    out[0, 0, 60, 80] = .9
+    out[0, 3:5, 60, 80] = np.log(np.array([9, 4]) * 4 / deep.UNIT)
+    monkeypatch.setattr(deep.Model, "run", lambda self, x: [out[:, :, :x.shape[2] // deep.STRIDE, :x.shape[3] // deep.STRIDE]])
+    got = tools.execute("image_cars", {"r": scene, "cell": .5})[0].gdf
+    assert set(got["sınıf"]) == {"Otomobil"} and got["en_m"].iloc[0] == pytest.approx(9 * 4 * .5, rel=.05)

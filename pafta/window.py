@@ -1549,7 +1549,7 @@ class MainWindow(QMainWindow):
         return str(Path(self.project_path).parent if self.project_path else Path.home())
 
     def run_tool(self, key, preset=None):
-        model = {"image_land": "arazi", "image_trees": "agac", "image_buildings": "bina", "image_outline": "sinir"}.get(key)
+        model = {"image_land": "arazi", "image_trees": "agac", "image_cars": "arac", "image_buildings": "bina", "image_outline": "sinir"}.get(key)
         if model and not zoo.ready(model):
             return zooui.need(self, model, lambda: self.run_tool(key, preset))
         try:
@@ -2245,6 +2245,7 @@ def self_test_models():
             lines.append(f"{e.title}: indi ve hazırlandı, {time.time() - t:.0f} sn")
         tools.execute("image_land", {"r": photo}, str(tmp / "a.tif"))
         found = tools.execute("image_trees", {"r": photo})[0]
+        tools.execute("image_cars", {"r": photo})
         shape, sure = outline.View(photo, 5e5 + 30, 44e5 - 30, 60).outline([(5e5 + 33, 44e5 - 26, True)])
         lines.append(f"ağaç: {len(found.gdf)}, sınır alanı: {shape.area:.0f} m² (gerçek 216), güven {sure:.2f}")
         assert abs(shape.area - 216) < 20

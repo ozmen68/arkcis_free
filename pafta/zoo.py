@@ -17,6 +17,7 @@ from .core import PaftaError
 from .online import AGENT, CACHE
 
 HUB = "https://huggingface.co"
+OWN = "https://github.com"      # kendi eğittiğimiz modeller: uygulamanın deposunda ayrı bir dal
 OUTLINE = "sınır"
 BUILDING = "bina"
 
@@ -37,13 +38,16 @@ class Entry:
     size: int
     files: tuple = ("model.onnx",)
     terms: str = ""           # lisans metninin adresi (özel koşullu modellerde)
+    hub: str = HUB
 
     @property
     def page(self):
-        return f"{HUB}/{self.repo}"
+        return f"{self.hub}/{self.repo}" + (f"/tree/{self.revision}" if self.hub != HUB else "")
 
     @property
     def url(self):
+        if self.hub != HUB:
+            return f"https://raw.githubusercontent.com/{self.repo}/{self.revision}/{self.file}"
         return f"{HUB}/{self.repo}/resolve/{self.revision}/{self.file}"
 
 
@@ -67,6 +71,10 @@ ALL = {e.id: e for e in (
           "10 cm hücreli renkli görüntüyle ve ABD ormanlarında eğitildi. Taçların iç içe geçtiği sık ormanda sayım eksik kalabilir.",
           "MIT", "Weecology, DeepForest", "weecology/deepforest-tree", "cc21436bc5d572dde8ff5f93c1e71a32f563cace", "model.safetensors",
           "d37a7af0b5ba2754282a80d41b4c7b66e8c7149234df5bf3f41bdaf57d329fc8", 129_049_980, ("model.onnx", "model.egitim")),
+    Entry("arac", "Araç (Pafta)", deep.OBJECT, "Drone ve hava görüntüsünde otomobilleri ve kamyon, otobüs gibi ağır taşıtları tek tek bulur ve sayar. Kendi örneklerinle uyarlanabilir.",
+          "10-15 cm hücreli, tepeden çekilmiş renkli görüntüyle ve Kıbrıs ile İspanya yollarında eğitildi. 30 cm ve daha kaba görüntüde kullanma; ağır taşıt az örnekle öğrenildi: otomobille ve çatı üstü cihazlarla karışabilir.",
+          "CC BY 4.0 (kaynak gösterilir)", "Pafta. Veri: Makrigiorgis, Kolios, Kyrkou (Kıbrıs Üniversitesi, KIOS); Puertas, De-Las-Heras, Sánchez-Soriano (İspanya). Başlangıç ağırlıkları: IGN FLAIR",
+          "ozmen68/arkcis_free", "fdc913e7fef38a2ae02912858663018c61905a24", "arac.pt", "fcee1266f4da934e0659f4a7bde3389141c5287653a57956732446e69fdb4e85", 48_967_291, ("model.onnx", "model.egitim"), hub=OWN),
     Entry("sinir", "Tıklayarak sınır (SAM 2.1)", OUTLINE, "Tıkladığın bina, tarla, otopark ya da ağacın sınırını kendiliğinden çizer. Kutu ve nokta katmanlarını gerçek sınıra da çevirir.",
           "Nesnenin ne olduğunu söylemez, yalnızca sınırını çizer.", "Apache 2.0", "Meta AI, SAM 2.1; ONNX: vietanhdev", "vietanhdev/segment-anything-2.1-onnx-models",
           "6a3ac868340a3196a349050a6efae22a5acc0330", "sam2.1_hiera_tiny_20260221.zip", "c602cb3f6fd297312a415f885f0df3f0eef9fbb334b069c9d30e828f2ae7c69a", 116_507_723,
@@ -114,7 +122,7 @@ def download(e, target, report=lambda t: None):
                     raise PaftaError("İndirilen dosya beklenenden büyük; kullanılmadı.")
                 report(f"{e.title} indiriliyor: {done / 1e6:.0f} / {e.size / 1e6:.0f} MB")
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        raise PaftaError(f"Model indirilemedi. İnternet bağlantını ve kurum ağının huggingface.co adresine izin verdiğini denetle.\n{exc}") from exc
+        raise PaftaError(f"Model indirilemedi. İnternet bağlantını ve kurum ağının {e.url.split('/')[2]} adresine izin verdiğini denetle.\n{exc}") from exc
     if digest.hexdigest() != e.sha256:
         raise PaftaError("İndirilen dosya bozuk ya da değiştirilmiş; kullanılmadı. Yeniden dene.")
 
@@ -122,7 +130,7 @@ def download(e, target, report=lambda t: None):
 def install(key, report=lambda t: None, source=None):
     """Modeli indirir (ya da `source` dosyasını alır), çevirir ve kütüphaneye koyar."""
     e = ALL[key]
-    if key in ("arazi", "agac"):
+    if key in ("arazi", "agac", "arac"):
         nets.torch_()     # çeviri için gerekir; büyük dosyayı boşuna indirmeyelim
     try:
         home().mkdir(parents=True, exist_ok=True)
@@ -140,7 +148,7 @@ def install(key, report=lambda t: None, source=None):
             if hashlib.sha256(raw.read_bytes()).hexdigest() != e.sha256:
                 raise PaftaError("Bu dosya beklenen model dosyası değil.")
         report(f"{e.title} hazırlanıyor")
-        {"arazi": _land, "agac": _tree, "sinir": _outline, "bina": _copy}[key](raw, work, e)
+        {"arazi": _land, "agac": _tree, "arac": _car, "sinir": _outline, "bina": _copy}[key](raw, work, e)
         raw.unlink()
         (work / "bilgi.json").write_text(json.dumps({"sha256": e.sha256, "ad": e.title, "lisans": e.licence, "kaynak": e.page, "yapan": e.credit}, ensure_ascii=False, indent=1), "utf-8")
         remove(key)
@@ -176,6 +184,16 @@ def _tree(raw, work, e):
     _load(net, {k.removeprefix("model."): torch.from_numpy(v) for k, v in _safetensors(raw).items()})
     info = _base(e, classes=["Ağaç"], cell=.1, form="kutu", tile=400, pad=50, threshold=.3, overlap=.15, size=None, arch=tune.ARCH)
     tune.save(torch, net, work / "model.onnx", info)
+
+
+def _car(raw, work, e):
+    torch = nets.torch_()
+    got = torch.load(raw, map_location="cpu", weights_only=True)
+    names = ["Otomobil", "Ağır taşıt"]
+    net = nets.unet34(len(names) + 5, got["mean"], got["std"], True)
+    _load(net, {k: v.float() if v.is_floating_point() else v for k, v in got["net"].items()})
+    info = _base(e, classes=names, cell=.125, size=64, arch="unet34", threshold=got["threshold"])
+    deep._save(torch, net.eval(), work / "model.onnx", info, got["mean"], got["std"])
 
 
 def _load(net, state):
