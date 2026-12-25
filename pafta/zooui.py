@@ -29,7 +29,7 @@ def need(host, key, then):
     if zoo.ready(key):
         return then()
     e = zoo.ALL[key]
-    if host.confirm(f"Bu iş için “{e.title}” modeli gerekiyor ({e.size / 1e6:.0f} MB, bir kez iner).\nKaynak: {e.credit}, lisans: {e.licence}.\n\nŞimdi indirilsin mi?"):
+    if host.confirm(f"Bu iş için “{e.title}” modeli gerekiyor ({e.size / 1e6:.0f} MB, bir kez iner).\nKaynak: {e.credit}, lisans: {e.licence}." + (f"\nLisans metni: {e.terms}" if e.terms else "") + "\n\nŞimdi indirilsin mi?"):
         return install(host, key, then)
     return None
 
@@ -70,10 +70,12 @@ class Library(QDialog):
                 col.addWidget(QLabel(text, wordWrap=True))
             row = QHBoxLayout()
             acts = [("Kaynak sayfası", lambda _=False, u=e.page: QDesktopServices.openUrl(QUrl(u)))]
+            if e.terms:
+                acts.append(("Lisans metni", lambda _=False, u=e.terms: QDesktopServices.openUrl(QUrl(u))))
             if on:
                 acts += [("Sil", lambda _=False, k=key: self.drop(k)), ("Kullan…", lambda _=False, k=key: self.use(k))]
                 if e.task == deep.PIXEL:
-                    acts.insert(2, ("Örneklerimle eğit…", lambda _=False, k=key: self.tune(k)))
+                    acts.insert(-1, ("Örneklerimle eğit…", lambda _=False, k=key: self.tune(k)))
             else:
                 acts.append(("İndir", lambda _=False, k=key: install(self.host, k, self.fill)))
             row.addStretch(1)
@@ -95,7 +97,7 @@ class Library(QDialog):
         self.accept()
         if key == "sinir":
             return self.host.modes["outline"].trigger()
-        return self.host.run_tool({"arazi": "image_land", "agac": "image_trees"}[key])
+        return self.host.run_tool({"arazi": "image_land", "agac": "image_trees", "bina": "image_buildings"}[key])
 
     def tune(self, key):
         self.accept()

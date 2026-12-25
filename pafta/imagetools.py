@@ -2,7 +2,7 @@
 import re
 from pathlib import Path
 
-from . import changes, classtools, core, deep, imagery, sar, satellite, spectra, zoo
+from . import buildings, changes, classtools, core, deep, imagery, sar, satellite, spectra, zoo
 
 R = ("r", "Görüntü", "raster", None)
 
@@ -51,6 +51,14 @@ def _trees(v):
         from . import outline
         got, _ = outline.refine(v["r"], core.Layer("ağaçlar", got), bands=bands, report=say)
     return _by_class(got, v["r"].name + " - ağaçlar")
+
+
+def _buildings(v):
+    got = buildings.find(v["r"], zoo.path("bina"), v["confidence"], v["least"], v["split"] == "ayır", v["right"] == "dik açılı", v["area"], _band_list(v["bands"]), v["cell"],
+                         lambda t: core.progress[0](t))
+    out = core.Layer(v["r"].name + " - binalar", got)
+    out.color, out.fill, out.width = "#e0a100", 0.3, 1.5
+    return out
 
 
 def _outlines(v):
@@ -216,6 +224,16 @@ TOOLS = {
              "Model ilk kullanımda Görüntü > Hazır model kütüphanesi'nden indirilir.",
              [R, ("bands", "Kırmızı, yeşil, mavi bantlar", "text", "1, 2, 3"), ("confidence", "En az güven (%)", "number", 0.0)],
              lambda v, p: deep.pixels(v["r"], p, zoo.path("arazi"), v["confidence"], bands=_band_list(v["bands"]), report=lambda t: core.progress[0](t)), "arazi", None),
+    "buildings": ("Derin öğrenme", "Hazır model: bina bul", "Örnek gerekmez. Renkli hava, drone ya da yüksek çözünürlüklü uydu görüntüsünden bina tabanlarını tek tek çıkarır (HOT, DINOv3). "
+                  "En iyi sonuç 30-50 cm hücreli görüntüdedir.",
+                  [R, ("bands", "Kırmızı, yeşil, mavi bantlar", "text", "1, 2, 3"), ("confidence", "En az güven (%, düşürürsen daha çok bina bulur)", "number", 50.0),
+                   ("least", "En küçük bina (m²)", "number", 20.0), ("split", "Bitişik binalar", "choice", _choices(("ayır", "birleşik bırak"))),
+                   ("right", "Sınırlar", "choice", _choices(("dik açılı", "görüntüdeki gibi"))), ("area", "Çalışma alanı", "polygons", "Bütün görüntü"),
+                   ("cell", "Hücre (m, 0: 30 cm)", "number", 0.0)],
+                  lambda v, p: _buildings(v), None, None),
+    "square": ("Derin öğrenme", "Bina sınırlarını dik açılı yap", "Görüntüden ya da LiDAR'dan çıkan girintili bina sınırlarını binanın ana yönüne dik ve paralel kenarlara çevirir. Öznitelikler korunur.",
+               [("v", "Binalar", "polygons", None), ("tolerance", "Tolerans (m): bundan küçük girinti ve çıkıntı silinir", "number", 1.0)],
+               lambda v, p: core.Layer(v["v"].name + " - dik açılı", buildings.regularize(v["v"], v["tolerance"])), None, None),
     "trees": ("Derin öğrenme", "Hazır model: ağaç bul", "Örnek gerekmez. Renkli hava ya da drone görüntüsünde ağaçları tek tek bulur (Weecology, DeepForest). İstersen kutular ağacın gerçek sınırına çevrilir; "
               "bunun için tıklayarak sınır modeli de inmiş olmalı.",
               [R, ("bands", "Kırmızı, yeşil, mavi bantlar", "text", "1, 2, 3"), ("confidence", "En az güven (%, 0: 30)", "number", 0.0), ("area", "Çalışma alanı", "polygons", "Bütün görüntü"),

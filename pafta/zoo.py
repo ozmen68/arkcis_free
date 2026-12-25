@@ -7,7 +7,7 @@ import tempfile
 import urllib.error
 import urllib.request
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +18,7 @@ from .online import AGENT, CACHE
 
 HUB = "https://huggingface.co"
 OUTLINE = "sınır"
+BUILDING = "bina"
 
 
 @dataclass(frozen=True)
@@ -35,7 +36,7 @@ class Entry:
     sha256: str
     size: int
     files: tuple = ("model.onnx",)
-    extra: dict = field(default_factory=dict)
+    terms: str = ""           # lisans metninin adresi (özel koşullu modellerde)
 
     @property
     def page(self):
@@ -57,6 +58,11 @@ ALL = {e.id: e for e in (
           "20 cm hücreli, renkli hava fotoğrafıyla ve Fransa'da eğitildi. Başka ülkelerde ve mevsimlerde orman ile otsu alan karışabilir.",
           "Etalab 2.0 (kaynak gösterilir)", "IGN Fransa, FLAIR-INC", "IGNF/FLAIR-INC_rgb_15cl_resnet34-unet", "d8a81bc5bc46357677ba0569e83c4c68d3f78b89",
           "FLAIR-INC_rgb_15cl_resnet34-unet_weights.pth", "d0033871116361360fa6d2024cc4425a01858afdff1bef2ed1d35514cd48a015", 97_932_755, ("model.onnx", "model.egitim")),
+    Entry("bina", "Bina tabanı (DINOv3, HOT)", BUILDING, "Hava, drone ve yüksek çözünürlüklü uydu görüntüsünde binaları tek tek bulur; bitişik binaları ayırır, sınırları dik açılı çizer.",
+          "30-50 cm hücreli görüntüde en iyi sonucu verir. Yan duran yüksek binalarda cephe de çatıya katılabilir; çok sık ve düzensiz mahallede bazı binalar bölünür ya da birleşir.",
+          "CC BY 4.0; omurgası Meta DINOv3 lisanslı (askerî amaçla ve silah işinde kullanılamaz)", "Humanitarian OpenStreetMap Team; omurga: Meta AI, DINOv3", "hotosm/dinov3s-buildings",
+          "f7254545dfbbf10a40594d5a5fb62136902000ae", "model.onnx", "9a28e28403accc06c70a3104aedb31eca50401ed23c8ba4314b26357c25e9043", 219_574_600,
+          terms="https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md"),
     Entry("agac", "Ağaç tacı (DeepForest)", deep.OBJECT, "Hava ya da drone görüntüsünde ağaçları tek tek bulur; her ağaç için kutu, güven ve boyut verir.",
           "10 cm hücreli renkli görüntüyle ve ABD ormanlarında eğitildi. Taçların iç içe geçtiği sık ormanda sayım eksik kalabilir.",
           "MIT", "Weecology, DeepForest", "weecology/deepforest-tree", "cc21436bc5d572dde8ff5f93c1e71a32f563cace", "model.safetensors",
@@ -116,7 +122,7 @@ def download(e, target, report=lambda t: None):
 def install(key, report=lambda t: None, source=None):
     """Modeli indirir (ya da `source` dosyasını alır), çevirir ve kütüphaneye koyar."""
     e = ALL[key]
-    if key != "sinir":
+    if key in ("arazi", "agac"):
         nets.torch_()     # çeviri için gerekir; büyük dosyayı boşuna indirmeyelim
     try:
         home().mkdir(parents=True, exist_ok=True)
@@ -134,7 +140,7 @@ def install(key, report=lambda t: None, source=None):
             if hashlib.sha256(raw.read_bytes()).hexdigest() != e.sha256:
                 raise PaftaError("Bu dosya beklenen model dosyası değil.")
         report(f"{e.title} hazırlanıyor")
-        {"arazi": _land, "agac": _tree, "sinir": _outline}[key](raw, work, e)
+        {"arazi": _land, "agac": _tree, "sinir": _outline, "bina": _copy}[key](raw, work, e)
         raw.unlink()
         (work / "bilgi.json").write_text(json.dumps({"sha256": e.sha256, "ad": e.title, "lisans": e.licence, "kaynak": e.page, "yapan": e.credit}, ensure_ascii=False, indent=1), "utf-8")
         remove(key)
@@ -188,6 +194,10 @@ def _safetensors(file):
             a, b = v["data_offsets"]
             out[k] = np.frombuffer(data[8 + n + a:8 + n + b], {"F32": "<f4", "I64": "<i8"}[v["dtype"]]).reshape(v["shape"]).copy()
     return out
+
+
+def _copy(raw, work, e):
+    shutil.copyfile(raw, work / e.files[0])
 
 
 def _outline(raw, work, e):
