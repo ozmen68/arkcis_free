@@ -5,7 +5,16 @@ from . import core, heights, raster
 
 R = ("r", "Raster", "raster", None)
 DEM = ("r", "Yükseklik rasteri", "raster", None)
+SEA = ("sea", "Deniz düzeyi (bu yükseklik ve altı denizdir; boş: deniz yok)", "text", "")
 CELL = ("cell", "Hücre boyutu (harita birimi)", "cell", None)
+
+
+def _sea(v):
+    text = v["sea"].strip()
+    try:
+        return core.to_float(text) if text else None
+    except ValueError:
+        raise core.PaftaError(f"Deniz düzeyi sayı olmalı: {text}") from None
 
 
 def _choices(names):
@@ -53,14 +62,14 @@ TOOLS = {
     "direction": ("Hidroloji", "Akış yönü", "Kodlar: 1 doğu, 2 güneydoğu, 4 güney, 8 güneybatı, 16 batı, 32 kuzeybatı, "
                   "64 kuzey, 128 kuzeydoğu. Çukurlar kendiliğinden doldurulur.", [DEM],
                   lambda v, p: raster.flow_direction(v["r"], p), "akis_yonu", None),
-    "accumulation": ("Hidroloji", "Akış birikimi", "Her hücreye suyu ulaşan hücre sayısı.", [DEM],
-                     lambda v, p: raster.flow_accumulation(v["r"], p), "birikim", "water"),
+    "accumulation": ("Hidroloji", "Akış birikimi", "Her hücreye suyu ulaşan hücre sayısı.", [DEM, SEA],
+                     lambda v, p: raster.flow_accumulation(v["r"], p, _sea(v)), "birikim", "water"),
     "streams": ("Hidroloji", "Akarsu ağı", "Strahler derecesiyle akarsu çizgileri üretir.",
-                [DEM, ("cells", "En az birikim (hücre)", "number", 1000)],
-                lambda v, p: raster.streams(v["r"], v["cells"]), None, None),
+                [DEM, ("cells", "En az birikim (hücre)", "number", 1000), SEA],
+                lambda v, p: raster.streams(v["r"], v["cells"], _sea(v)), None, None),
     "watershed": ("Hidroloji", "Su toplama havzası", "Her çıkış noktasına su gönderen alanı çizer.",
-                  [DEM, ("v", "Çıkış noktaları", "points", None), ("snap", "Akarsuya yakalama (hücre)", "number", 3)],
-                  lambda v, p: raster.watershed(v["r"], v["v"], int(v["snap"])), None, None),
+                  [DEM, ("v", "Çıkış noktaları", "points", None), ("snap", "Akarsuya yakalama (hücre)", "number", 3), SEA],
+                  lambda v, p: raster.watershed(v["r"], v["v"], int(v["snap"]), _sea(v)), None, None),
 
     "interpolate": ("Yüzey ve uzaklık", "Noktalardan yüzey (enterpolasyon)", "",
                     [("v", "Nokta katmanı", "points", None), ("field", "Değer alanı", "number_field", None), CELL,

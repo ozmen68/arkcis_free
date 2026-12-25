@@ -8,7 +8,7 @@ from shapely.geometry import LineString, Point, box
 
 from scipy import ndimage
 
-from pafta import core, kernels, raster
+from pafta import core, kernels, raster, tools
 
 X, Y, CELL = 500000, 4400000, 10.0
 
@@ -218,6 +218,16 @@ def test_hydrology(tmp_path):
     assert s.geometry.union_all().bounds[1] == Y + 5 and s["derece"].max() >= 1
     ws = raster.watershed(l, vec(Point(X + 205, Y + 5)), 2)
     assert ws["alan_km2"][0] == pytest.approx(acc.max() * 100 / 1e6) and ws.geometry[0].area == pytest.approx(acc.max() * 100)
+
+
+def test_streams_stop_at_the_coast(tmp_path):
+    r, c = np.mgrid[0:60, 0:41]
+    z = dem(tmp_path, np.maximum(40 - r + abs(c - 20) * .5, 0))        # güneyde deniz
+    with_sea, without = raster.streams(z, 60, 0), raster.streams(z, 60)
+    assert with_sea.total_bounds[1] > Y + 150 > without.total_bounds[1]
+    assert tools.execute("raster_streams", {"r": z, "cells": 60, "sea": "0"})[0].gdf.length.sum() == with_sea.length.sum()
+    with pytest.raises(core.PaftaError, match="Deniz düzeyi"):
+        tools.execute("raster_streams", {"r": z, "sea": "x"})
 
 
 def flow_of(z):

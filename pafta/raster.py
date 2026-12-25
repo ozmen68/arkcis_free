@@ -887,7 +887,7 @@ def cost_distance(cost, sources, path, targets=None):
 class Flow:
     """Çukurları doldurulmuş yüzey, akış yönü ve istenirse birikim."""
 
-    def __init__(self, layer, tmp, count=True):
+    def __init__(self, layer, tmp, count=True, sea=None):
         from . import kernels
         with _open(layer) as src:
             if src.height < 3 or src.width < 3:
@@ -896,6 +896,10 @@ class Flow:
         self.dx, self.dy = float(dx[0]), float(dy[0])
         self.z, self.h, self.w, self.t, self.crs = _load(layer, tmp)
         n = self.h * self.w
+        if sea is not None:     # deniz boş sayılır: akarsular kıyıda biter, düz su yüzeyinde uydurma çizgi oluşmaz
+            for r in range(0, n, self.w * 256):
+                part = self.z[r:r + self.w * 256]
+                part[part <= sea] = np.nan
         work = tmp.array(n, "uint8")
         kernels.fill(self.z, self.h, self.w, work)
         self.code = tmp.array(n, "uint8")
@@ -929,20 +933,20 @@ def flow_direction(layer, path):
         return f.save(path, f.code, "int32", -1, lambda c: np.where(c > 0, 1 << (np.maximum(c, 1).astype(int) - 1), 0))
 
 
-def flow_accumulation(layer, path):
+def flow_accumulation(layer, path, sea=None):
     """Her hücreye akan hücre sayısı (kendisi dahil)."""
     path = _target(path, layer)
     with Scratch() as tmp:
-        f = Flow(layer, tmp)
+        f = Flow(layer, tmp, sea=sea)
         # 32 bit ondalık sayı 16,7 milyondan sonra birer birer sayamaz
         return f.save(path, f.acc, "float64" if f.acc.max() > 2**24 else "float32", NODATA, lambda a: a)
 
 
-def streams(layer, cells=1000):
+def streams(layer, cells=1000, sea=None):
     """Birikim eşiğini aşan akarsu ağı; Strahler derecesi ve hücre sayısıyla."""
     from . import kernels
     with Scratch() as tmp:
-        f = Flow(layer, tmp)
+        f = Flow(layer, tmp, sea=sea)
         most, on = int(f.acc.max()), np.flatnonzero(f.acc >= max(2, cells))
         if not len(on):
             raise PaftaError(f"Bu eşikte akarsu oluşmadı. En yüksek birikim {most} hücre.")
@@ -959,12 +963,12 @@ def streams(layer, cells=1000):
     return gpd.GeoDataFrame({"derece": order[chain[first]], "birikim": acc[chain[last - 2]]}, geometry=lines, crs=crs)
 
 
-def watershed(layer, points, snap=3):
+def watershed(layer, points, snap=3, sea=None):
     """Çıkış noktalarının su toplama havzaları. Nokta, `snap` hücre içindeki en yüksek birikime çekilir."""
     from . import kernels
     gdf = points.subset().copy()
     with Scratch() as tmp:
-        f = Flow(layer, tmp)
+        f = Flow(layer, tmp, sea=sea)
         h, w, t, crs = f.h, f.w, f.t, f.crs
         geo = gdf.geometry.to_crs(crs) if crs is not None and gdf.crs is not None else gdf.geometry
         acc, starts = f.acc.reshape(h, w), {}
