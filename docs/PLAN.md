@@ -34,11 +34,11 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 19. Analiz | Milyarlarca hücreye kadar büyük rasterler, yardımcı veriyle ve Bayes kriging, modellerde tekrar (döngü) ve koşul | Hazır (0.19) |
 | 20. Görüntü ve yapay zekâ | Uydu görüntüsü bulma ve bulutsuz birleştirme, kaydırmalı karşılaştırma, indeks zaman grafiği, tarla sınırı, çok bantlı drone, yazıyla nesne arama, nokta bulutunu yapay zekâyla sınıflama | Hazır (0.21) |
 | 21. Tayf ve zemin hareketi | Mineral ve bitki tayf kitaplığı; hazır InSAR sonuçlarını açma ve yorumlama | Hazır (0.21) |
-| 22. Günlük harita araçları | Arama kutusu, yer imleri, katman süzgeci, otomatik kayıt ve kurtarma, beş yeni gösterim, OpenStreetMap verisi indirme, karo paketi, konumlu PDF, NetCDF ve GRIB | Sürüyor |
-| 23. Türkiye'de ölçme ve imar | Nokta listeleri, özet çizelgesi, ortak noktalarla dönüşüm, sayıyla çizim, ölçülendirme, ifraz, tevhid, 18. madde uygulaması, aplikasyon ve röperli kroki | Sürüyor |
-| 24. Arazi, su ve afet | Su baskını ve su düzeyi çubuğu, dere taşkını, yer şekilleri, arazi indeksleri, sırt ve alt havzalar, RUSLE toprak kaybı, heyelan duyarlılığı, yükseklik modelini ve nokta bulutunu elle düzeltme | Sürüyor |
-| 25. 3B kent ve saha | CityGML, CityJSON, IFC, 3D Tiles ve glTF açma, CityJSON yazma, internetten COPC okuma, telefonla veri toplama, konumlu ve 360° fotoğraflar | Sürüyor |
-| 26. Bina değişimi | Hazır bina modeliyle iki tarihli görüntüde yeni yapılan, yok olan, değişen ve denetlenmesi gereken binalar | Sürüyor |
+| 22. Günlük harita araçları | Arama kutusu, yer imleri, katman süzgeci, otomatik kayıt ve kurtarma, beş yeni gösterim, OpenStreetMap verisi indirme, karo paketi, konumlu PDF, NetCDF ve GRIB | Hazır (0.22) |
+| 23. Türkiye'de ölçme ve imar | Nokta listeleri, özet çizelgesi, ortak noktalarla dönüşüm, sayıyla çizim, ölçülendirme, ifraz, tevhid, 18. madde uygulaması, aplikasyon ve röperli kroki | Hazır (0.23) |
+| 24. Arazi, su ve afet | Su baskını ve su düzeyi çubuğu, dere taşkını, yer şekilleri, arazi indeksleri, sırt ve alt havzalar, RUSLE toprak kaybı, heyelan duyarlılığı, yükseklik modelini ve nokta bulutunu elle düzeltme | Hazır (0.24) |
+| 25. 3B kent ve saha | CityGML, CityJSON, IFC, 3D Tiles ve glTF açma, CityJSON yazma, internetten COPC okuma, telefonla veri toplama, konumlu ve 360° fotoğraflar | Hazır (0.25) |
+| 26. Bina değişimi | Hazır bina modeliyle iki tarihli görüntüde yeni yapılan, yok olan, değişen ve denetlenmesi gereken binalar | Hazır (0.26) |
 
 Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pro/latest/get-started/overview-of-extensions-in-arcgis-pro.html) alındı. Aşama sırası bizim kararımız: sonraki aşamalar öncekilerin üzerine kurulur.
 
