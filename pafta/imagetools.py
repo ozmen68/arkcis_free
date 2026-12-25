@@ -84,6 +84,16 @@ def _buildings(v):
     return out
 
 
+def _building_change(v):
+    got = buildings.compare(v["before"], v["after"], zoo.path("bina"), v["confidence"], v["least"], v["slip"], v["area"], _band_list(v["bands"]), v["cell"], lambda t: core.progress[0](t))
+    if v["show"] == "yalnızca değişenler":
+        got = got[got["durum"] != "aynı"].reset_index(drop=True)
+    out = core.Layer("Bina değişimi", got)
+    out.cat_field, out.cats = "durum", [[k, c] for k, c in buildings.STATES.items() if k in set(got["durum"])]
+    out.fill, out.width = .35, 1.8
+    return out
+
+
 def _outlines(v):
     from . import outline
     got, lost = outline.refine(v["r"], v["v"], v["width"], _band_list(v["bands"]), lambda t: core.progress[0](t))
@@ -308,6 +318,12 @@ TOOLS = {
                    ("right", "Sınırlar", "choice", _choices(("dik açılı", "görüntüdeki gibi"))), ("area", "Çalışma alanı", "polygons", "Bütün görüntü"),
                    ("cell", "Hücre (m, 0: 30 cm)", "number", 0.0)],
                   lambda v, p: _buildings(v), None, None),
+    "building_change": ("Derin öğrenme", "Hazır model: bina değişimi", "Aynı yerin iki tarihli görüntüsünde yeni yapılan, yok olan ve büyüyüp küçülen binaları bulur; örnek gerekmez. "
+                        "Sonuç adaydır: “değişmiş” ve “denetle” yazanlarda yanlış uyarı çoktur, haritada bak. Eğik çekilmiş görüntülerde kayma payını artır. Ayakta duran hasarlı binayı göstermez.",
+                        [("before", "Önceki görüntü", "raster", None), ("after", "Sonraki görüntü", "raster", None), ("bands", "Kırmızı, yeşil, mavi bantlar", "text", "1, 2, 3"),
+                         ("confidence", "En az güven (%)", "number", 50.0), ("least", "En küçük bina (m²)", "number", 30.0), ("slip", "Görüntüler arasındaki en büyük kayma (m)", "number", 4.0),
+                         ("show", "Sonuç", "choice", _choices(("yalnızca değişenler", "bütün binalar"))), ("area", "Çalışma alanı", "polygons", "Bütün görüntü"), ("cell", "Hücre (m, 0: 30 cm)", "number", 0.0)],
+                        lambda v, p: _building_change(v), None, None),
     "square": ("Derin öğrenme", "Bina sınırlarını dik açılı yap", "Görüntüden ya da LiDAR'dan çıkan girintili bina sınırlarını binanın ana yönüne dik ve paralel kenarlara çevirir. Öznitelikler korunur.",
                [("v", "Binalar", "polygons", None), ("tolerance", "Tolerans (m): bundan küçük girinti ve çıkıntı silinir", "number", 1.0)],
                lambda v, p: core.Layer(v["v"].name + " - dik açılı", buildings.regularize(v["v"], v["tolerance"])), None, None),

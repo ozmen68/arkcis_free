@@ -38,6 +38,7 @@ Hedef: ArcGIS Pro'nun tüm işlevlerini kendi kodumuz ve tasarımımızla sunan 
 | 23. Türkiye'de ölçme ve imar | Nokta listeleri, özet çizelgesi, ortak noktalarla dönüşüm, sayıyla çizim, ölçülendirme, ifraz, tevhid, 18. madde uygulaması, aplikasyon ve röperli kroki | Sürüyor |
 | 24. Arazi, su ve afet | Su baskını ve su düzeyi çubuğu, dere taşkını, yer şekilleri, arazi indeksleri, sırt ve alt havzalar, RUSLE toprak kaybı, heyelan duyarlılığı, yükseklik modelini ve nokta bulutunu elle düzeltme | Sürüyor |
 | 25. 3B kent ve saha | CityGML, CityJSON, IFC, 3D Tiles ve glTF açma, CityJSON yazma, internetten COPC okuma, telefonla veri toplama, konumlu ve 360° fotoğraflar | Sürüyor |
+| 26. Bina değişimi | Hazır bina modeliyle iki tarihli görüntüde yeni yapılan, yok olan, değişen ve denetlenmesi gereken binalar | Sürüyor |
 
 Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pro/latest/get-started/overview-of-extensions-in-arcgis-pro.html) alındı. Aşama sırası bizim kararımız: sonraki aşamalar öncekilerin üzerine kurulur.
 
@@ -61,6 +62,7 @@ Uzantı adları [Esri'nin uzantı listesinden](https://doc.esri.com/en/arcgis-pr
 - Başka yazılımların modellerinden YOLO (v5, v8 ve sonrası) ile bölütleme ağları ONNX olarak açılır. ArcGIS'in `.dlpk` paketleri açılmaz. Video üzerinde derin öğrenme yoktur.
 - Uydu arşivinde yalnızca Sentinel-2 vardır (2016 sonundan beri). Bulut maskesi ince bulutu ve gölge kenarını kaçırabilir.
 - Tarla sınırı modeli 10 m'lik uydu görüntüsünden çalışır; küçük ve bitişik tarlaları birleştirebilir. Sonuç kadastro sınırı değildir.
+- Bina değişimi aday gösterir. Kahramanmaraş (2022-2023) ve Nurdağı (2015-2019) uydu görüntülerinde yalnızca gözle denetlendi, sayısal doğruluğu ölçülmedi: enkaza dönen binaların çoğunu buldu; sık ve bitişik yapılarda “değişmiş” ve “denetle” sonuçlarında yanlış uyarı çoktur. Ayakta duran hasarlı bina gösterilmez: hasar derecesi veren, lisansı herkese açık kullanıma uygun bir model bulunamadı.
 - Yazıyla nesne arama aday gösterir, sayım yapmaz: denemelerde tekne, spor sahası ve otoparkı buldu, ama bazı nesneleri atladı ve yanlış yer de gösterdi. Bina, ağaç ve otomobil için kendi modelleri kullanılmalıdır.
 - Nokta bulutu modeli Fransa'nın uçak LiDAR'ıyla eğitildi. Yine Fransa'dan 24 etiketli bulutta (50 x 50 m) noktaların %97'si doğru çıktı; başka ülkede, drone ve yer tarayıcısı bulutunda denenmedi. Köprü o örneklerde yoktu, sınanmadı. Direk ve vinç gibi yapılarda zayıftır. En çok 60 milyon noktayla çalışır.
 - Çok bantlı drone işleme gerçek MicaSense RedEdge-P uçuşunda denendi. DJI dosyaları yalnızca üretilmiş örnekle sınandı, gerçek DJI uçuşu denenmedi. Isıl bant ve kalibrasyon paneli fotoğrafı kullanılmaz.

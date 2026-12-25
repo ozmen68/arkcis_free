@@ -1812,7 +1812,7 @@ class MainWindow(QMainWindow):
         return str(Path(self.project_path).parent if self.project_path else Path.home())
 
     def run_tool(self, key, preset=None):
-        model = {"image_land": "arazi", "image_trees": "agac", "image_cars": "arac", "image_buildings": "bina", "image_outline": "sinir", "image_fields": "tarla", "image_words": "sozcuk", "3d_cloud_smart": "bulut"}.get(key)
+        model = {"image_land": "arazi", "image_trees": "agac", "image_cars": "arac", "image_buildings": "bina", "image_building_change": "bina", "image_outline": "sinir", "image_fields": "tarla", "image_words": "sozcuk", "3d_cloud_smart": "bulut"}.get(key)
         if model and not zoo.ready(model):
             return zooui.need(self, model, lambda: self.run_tool(key, preset))
         try:

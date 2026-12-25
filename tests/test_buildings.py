@@ -84,3 +84,37 @@ def test_square_keeps_round_and_attributes():
     back = out.to_crs(32636)
     assert back.area.round(0).tolist() == [800, 200] and len(back.geometry.iloc[0].interiors) == 1
     assert math.isfinite(back.total_bounds.sum())
+
+
+def _picture(path, boxes, cut=None, crs="EPSG:32636"):
+    im = np.full((3, 500, 700), 60, "uint8")
+    for r0, r1, c0, c1, v in boxes:
+        im[0, r0:r1, c0:c1] = v
+    if cut:
+        im[:, :, cut:] = 0
+    with rasterio.open(path, "w", driver="GTiff", width=700, height=500, count=3, dtype="uint8", nodata=0, crs=crs, transform=from_origin(5e5, 41e5, .3, .3)) as d:
+        d.write(im)
+    return core.open_raster(path)
+
+
+def test_change_between_two_dates(town, tmp_path):
+    stays, gone, grown, faint, edge = (50, 90, 60, 120, 250), (50, 100, 200, 260, 250), (200, 250, 60, 110, 250), (350, 400, 60, 120, 250), (200, 260, 620, 680, 250)
+    old = _picture(tmp_path / "a.tif", [stays, gone, grown, faint, edge])
+    slide = lambda b, r=6, c=-8: (b[0] + r, b[1] + r, b[2] + c, b[3] + c, b[4])                 # ikinci görüntü 1,8 m güneye, 2,4 m batıya kaymış
+    new = _picture(tmp_path / "b.tif", [slide(stays), slide((200, 250, 60, 220, 250)), slide((350, 400, 60, 120, 160)), slide((350, 410, 300, 360, 250))], cut=600)
+    got = tools.execute("image_building_change", {"before": old, "after": new, "show": "bütün binalar", "confidence": 70}, None)[0]
+    at = lambda r, c: got.gdf[got.gdf.intersects(shapely.Point(5e5 + c * .3, 41e5 - r * .3))]["durum"].tolist()
+    assert at(70, 90) == ["aynı"] and at(75, 230) == ["yok olmuş"] and at(225, 80) == ["değişmiş"] and at(386, 322) == ["yeni"] and at(375, 90) == ["denetle"]
+    assert at(230, 650) == []                   # sonraki görüntünün kapsamadığı yer için karar verilmez
+    r = got.gdf.set_index("durum")
+    assert r.loc["değişmiş", "sonra_m2"] > 2.5 * r.loc["değişmiş", "önce_m2"] and np.isnan(r.loc["yeni", "önce_m2"]) and r.loc["yok olmuş", "sonra_%"] < 10
+    only = tools.execute("image_building_change", {"before": old, "after": new, "confidence": 70}, None)[0].gdf
+    assert "aynı" not in set(only["durum"]) and len(only) == len(got.gdf) - 1
+    assert (tools.execute("image_building_change", {"before": old, "after": old, "show": "bütün binalar"}, None)[0].gdf["durum"] == "aynı").all()
+
+
+def test_change_refuses_other_places(town, tmp_path):
+    with rasterio.open(tmp_path / "far.tif", "w", driver="GTiff", width=300, height=300, count=3, dtype="uint8", crs="EPSG:32636", transform=from_origin(6e5, 41e5, .3, .3)) as d:
+        d.write(np.full((3, 300, 300), 90, "uint8"))
+    with pytest.raises(core.PaftaError, match="aynı yeri"):
+        tools.execute("image_building_change", {"before": town, "after": core.open_raster(tmp_path / "far.tif")}, None)

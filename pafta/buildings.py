@@ -188,6 +188,13 @@ def regularize(layer, tolerance=1.0):
 # --- araç ------------------------------------------------------------------------------------------------
 def find(layer, model_path, confidence=50.0, least=20.0, split=True, right=True, area=None, bands=None, cell=0.0, report=lambda t: None):
     """Görüntüdeki bina tabanları: güven (%), alan ve çevresiyle alan katmanı."""
+    chance, t, size, crs, fence = _scan(layer, model_path, confidence, area, bands, cell, report)
+    report("Bina sınırları çıkarılıyor")
+    return _shapes(chance, t, size, crs, fence, confidence, least, split, right)
+
+
+def _scan(layer, model_path, confidence, area, bands, cell, report):
+    """-> olasılık (0-255), ızgaranın dönüşümü, hücre (m), koordinat sistemi, çalışma alanı (hücre)"""
     if not 1 <= (confidence or 50) <= 99:
         raise PaftaError("Güven 1 ile 99 arasında olmalı.")
     model, cell = deep.Model(model_path), cell or CELL
@@ -199,8 +206,10 @@ def find(layer, model_path, confidence=50.0, least=20.0, split=True, right=True,
             raise PaftaError(f"Görüntü bu iş için çok geniş ({g.width * g.height * g.cell**2 / 1e6:.0f} km²). Raster > Kes ile en çok {MAX_CELLS * g.cell**2 / 1e6:.0f} km²'lik parçalara böl.")
         fence = shapely.union_all(shapely.make_valid(deep._pixels(deep._features(area, crs, "Çalışma alanı"), g))) if area is not None else None
         chance = _chance(g.to_byte(), model, fence, report)
-        size = g.cell
-    report("Bina sınırları çıkarılıyor")
+        return chance, Affine(t.a, t.b, t.c, t.d, t.e, t.f), g.cell, crs, fence
+
+
+def _shapes(chance, to, size, crs, fence, confidence, least, split, right):
     cells = least / size**2
     mask = ndimage.binary_opening(chance >= (confidence or 50) * 2.55, iterations=1)
     lab = _split(chance, mask, cells) if split else ndimage.label(mask)[0]
@@ -221,7 +230,141 @@ def find(layer, model_path, confidence=50.0, least=20.0, split=True, right=True,
             geoms.append(p)
     m2 = shapely.area(np.array(geoms, object)) * size**2 if geoms else np.zeros(0)
     around = shapely.length(np.array(geoms, object)) * size if geoms else np.zeros(0)
-    to = Affine(t.a, t.b, t.c, t.d, t.e, t.f)
     geoms = [shapely.transform(p, lambda v: np.column_stack([to.a * v[:, 0] + to.b * v[:, 1] + to.c, to.d * v[:, 0] + to.e * v[:, 1] + to.f])) for p in geoms]
     return gpd.GeoDataFrame({"sınıf": np.full(len(geoms), "Bina", object), "güven": np.round(sure[codes], 1), "alan_m2": np.round(m2, 1), "çevre_m": np.round(around, 1)},
                             geometry=geoms, crs=crs)
+
+
+# --- iki tarih arasında değişim ------------------------------------------------------------------------
+STATES = {"yeni": "#1b9e3f", "yok olmuş": "#d7301f", "değişmiş": "#f28e2b", "denetle": "#8e6bbf", "aynı": "#8a949e"}
+
+SAME = .75                # öteki tarihteki olasılık bunun kadarsa bina yerinde sayılır
+
+
+def compare(before, after, model_path, confidence=50.0, least=30.0, slip=4.0, area=None, bands=None, cell=0.0, report=lambda t: None):
+    """İki tarihin binalarını karşılaştırır. Bir binanın öteki tarihte bulunamaması yetmez: modelin o tarihte oraya verdiği olasılığa da bakılır,
+    arada kalanlar "denetle" olur. slip: iki görüntü arasındaki en büyük kayma (m); her bina için ayrı aranır."""
+    if not 0 <= slip <= 15:
+        raise PaftaError("Kayma payı 0 ile 15 metre arasında olmalı.")
+    old, t, size, crs, fence = _scan(before, model_path, confidence, area, bands, cell, lambda s: report("Önceki görüntü: " + s))
+    new, t2, _, crs2, _ = _scan(after, model_path, confidence, area, bands, cell, lambda s: report("Sonraki görüntü: " + s))
+    seen = [_filled(before, old.shape, t, crs), _filled(after, old.shape, t, crs)]
+    new = _onto(new, t2, crs2, old.shape, t, crs)
+    if not (seen[0] & seen[1]).any():
+        raise PaftaError("İki görüntü aynı yeri göstermiyor.")
+    report("Binalar eşleştiriliyor")
+    a, b = (_shapes(c, t, size, crs, fence, confidence, least, True, True) for c in (old, new))
+    high = (confidence or 50) / 100
+    reach = int(round(slip / size))
+    move = _shift(old, new, reach)
+    sides = []
+    for g, own, theirs, way, there in ((a, old, new, move, 1), (b, new, old, (-move[0], -move[1]), 0)):
+        side = []
+        for p in g.geometry:
+            if _under(seen[there], p, ~t, (0, 0), 0)[0] < .9:          # öteki görüntü burayı göstermiyor
+                side.append(None)
+                continue
+            then, step = _under(theirs, p, ~t, way, reach)
+            side.append((_under(own, p, ~t, (0, 0), 0)[0] / 2.55, then / 2.55, shapely.transform(p, lambda v: v + [step[1] * t.a, step[0] * t.e])))
+        sides.append(side)
+    links = _links(a, b, sides)
+    out = []
+    for i, j in links:                          # birbirine karşılık gelen binalar; bitişikler iki tarihte farklı bölünmüş olabilir
+        was, now = a["alan_m2"].iloc[i].sum(), b["alan_m2"].iloc[j].sum()
+        if len(i) and len(j):
+            big, k0 = (sides[1], j) if now > was else (sides[0], i)      # sınır farklı çizilmiş olabilir: büyük olan yer öteki tarihte de bina mı?
+            ratio = [big[k][1] / max(big[k][0], 1) for k in k0 if big[k]]
+            differs = abs(now - was) > .35 * max(now, was) and ratio and min(ratio) < SAME
+            state = "aynı" if not differs else "değişmiş" if min(ratio) < .55 else "denetle"
+            g, side, k0 = (b, sides[1], j) if differs else (a, sides[0], i)
+            for k in k0:
+                if side[k]:
+                    x, y = side[k][:2] if g is a else side[k][1::-1]
+                    out.append({"durum": state, "önce_m2": was, "sonra_m2": now, "önce_%": x, "sonra_%": y, "geometry": g.geometry.iloc[k]})
+            continue
+        g, side, k = (a, sides[0], i[0]) if len(i) else (b, sides[1], j[0])
+        if side[k] is None:
+            continue
+        own, then = side[k][:2]
+        state = "aynı" if then >= SAME * own else "denetle" if then >= 35 * high else "yok olmuş" if g is a else "yeni"
+        size_ = g["alan_m2"].iloc[k]
+        out.append({"durum": state, "önce_m2": size_ if g is a else None, "sonra_m2": None if g is a else size_, "önce_%": own if g is a else then, "sonra_%": then if g is a else own, "geometry": g.geometry.iloc[k]})
+    frame = gpd.GeoDataFrame(out, columns=["durum", "önce_m2", "sonra_m2", "önce_%", "sonra_%", "geometry"], geometry="geometry", crs=crs)
+    for c in ("önce_m2", "sonra_m2", "önce_%", "sonra_%"):
+        frame[c] = frame[c].astype("float64").round(1)
+    return frame
+
+
+def _links(a, b, sides):
+    """Üst üste düşen binaların kümeleri: [(önceki sıralar, sonraki sıralar)]"""
+    from scipy import sparse
+    n, m, r, c = len(a), len(b), [], []
+    tree = shapely.STRtree(b.geometry.values) if m else None
+    for i, side in enumerate(sides[0]):
+        moved = a.geometry.iloc[i] if side is None else side[2]
+        for k in tree.query(moved, "intersects") if m else ():
+            q = b.geometry.iloc[k]
+            if shapely.area(shapely.intersection(moved, q)) > .4 * min(moved.area, q.area):
+                r.append(i)
+                c.append(n + k)
+    count, which = sparse.csgraph.connected_components(sparse.coo_matrix((np.ones(len(r)), (r, c)), (n + m, n + m)), False)
+    order = np.argsort(which, kind="stable")
+    return [(g[g < n], g[g >= n] - n) for g in np.split(order, np.flatnonzero(np.diff(which[order])) + 1)] if count else []
+
+
+def _filled(layer, shape, t, crs):
+    """Izgaranın hangi hücrelerinde görüntü var?"""
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.vrt import WarpedVRT
+    with _open(layer) as src, WarpedVRT(src, crs=crs, transform=t, width=shape[1], height=shape[0], resampling=Resampling.nearest, add_alpha=src.nodata is None and rasterio.enums.ColorInterp.alpha not in src.colorinterp) as v:
+        k = 8                                   # sekizde bir ayrıntı yeter
+        m = v.dataset_mask(out_shape=(max(1, shape[0] // k), max(1, shape[1] // k))) > 0
+        first = v.read(list(range(1, min(3, src.count) + 1)), out_shape=(min(3, src.count), *m.shape))
+        m &= (first != 0).any(0)
+    rows, cols = np.minimum(np.arange(shape[0]) // k, m.shape[0] - 1), np.minimum(np.arange(shape[1]) // k, m.shape[1] - 1)
+    return ndimage.binary_closing(np.pad(m, 3, mode="edge"), iterations=2)[3:-3, 3:-3][np.ix_(rows, cols)].astype("uint8")
+
+
+def _onto(a, t, crs, shape, to, crs2):
+    from rasterio.warp import Resampling, reproject
+    if a.shape == shape and t.almost_equals(to) and crs == crs2:
+        return a
+    out = np.zeros(shape, "uint8")
+    reproject(a, out, src_transform=t, src_crs=crs, dst_transform=to, dst_crs=crs2, resampling=Resampling.bilinear)
+    return out
+
+
+def _shift(a, b, reach):
+    """İki olasılık yüzeyi arasındaki genel kayma (satır, sütun)."""
+    if reach == 0:
+        return 0, 0
+    k = max(1, int(np.ceil(max(a.shape) / 2048)))
+    x, y = (c[:c.shape[0] // k * k, :c.shape[1] // k * k].reshape(c.shape[0] // k, k, c.shape[1] // k, k).mean((1, 3)) for c in (a, b))
+    x, y = x - x.mean(), y - y.mean()
+    c = np.fft.irfft2(np.conj(np.fft.rfft2(x)) * np.fft.rfft2(y), x.shape)
+    r = max(1, int(np.ceil(reach / k)))
+    near = np.roll(c, (r, r), (0, 1))[:2 * r + 1, :2 * r + 1]
+    i, j = np.unravel_index(near.argmax(), near.shape)
+    return (int(i - r) * k, int(j - r) * k)
+
+
+def _under(a, p, inv, way, reach):
+    """Çokgenin altındaki ortalama; `way` çevresinde en yüksek ortalamayı veren kayma da aranır. -> ortalama, (satır, sütun)"""
+    c = shapely.transform(p, lambda v: np.column_stack([inv.a * v[:, 0] + inv.b * v[:, 1] + inv.c, inv.d * v[:, 0] + inv.e * v[:, 1] + inv.f]))
+    x0, y0, x1, y1 = c.bounds
+    x0, y0 = math.floor(x0), math.floor(y0)
+    h, w = max(1, math.ceil(y1) - y0), max(1, math.ceil(x1) - x0)
+    m = features.rasterize([c], (h, w), transform=Affine.translation(x0, y0), all_touched=True).astype(bool)
+    r, q = np.nonzero(m)
+    best, at = -1.0, way
+    extra = max(1, reach // 2) if reach else 0
+    steps = range(-extra, extra + 1, max(1, extra // 3)) if extra else (0,)
+    for dy in steps:
+        for dx in steps:
+            i, j = r + y0 + way[0] + dy, q + x0 + way[1] + dx
+            ok = (i >= 0) & (i < a.shape[0]) & (j >= 0) & (j < a.shape[1])
+            v = a[i[ok], j[ok]].sum() / len(r) if ok.any() else 0.0
+            if v > best + 1e-9:
+                best, at = float(v), (way[0] + dy, way[1] + dx)
+    return best, at
