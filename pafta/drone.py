@@ -49,6 +49,7 @@ class Photo:
     cam: int = 0
     keys: np.ndarray = field(default=None, repr=False)
     desc: np.ndarray = field(default=None, repr=False)
+    tone: tuple = None      # 16 bitlik fotoğrafın 0-255'e çevrilen aralığı
 
     @property
     def name(self):
@@ -98,9 +99,16 @@ def read_photo(path):
 
 def image(photo, scale=1.0, gray=False):
     raw = np.fromfile(photo.path, np.uint8)         # cv2.imread Windows'ta Türkçe yolları açamaz
-    im = cv2.imdecode(raw, (cv2.IMREAD_GRAYSCALE if gray else cv2.IMREAD_COLOR) | cv2.IMREAD_IGNORE_ORIENTATION)
+    if photo.tone:
+        im = cv2.imdecode(raw, cv2.IMREAD_UNCHANGED)
+    else:
+        im = cv2.imdecode(raw, (cv2.IMREAD_GRAYSCALE if gray else cv2.IMREAD_COLOR) | cv2.IMREAD_IGNORE_ORIENTATION)
     if im is None:
         raise PaftaError(f"Fotoğraf okunamadı: {photo.name}")
+    if photo.tone:
+        low, high = photo.tone
+        im = np.clip((im.astype("f4") - low) * (255 / (high - low)), 0, 255).astype("u1")
+        im = im if gray else cv2.merge([im] * 3)
     return im if scale == 1 else cv2.resize(im, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
 
 
@@ -636,8 +644,9 @@ class Survey:
         if w * h > 4 * self.dense_size**2 or min(w, h) < 50:
             return None
         low = int(np.floor(f * length / far)) - 2
-        span = int(np.ceil((f * length / near - low + 2) / 16)) * 16
-        if span > w // 2 or span > 1024:
+        most = min(w // 2, 1024) // 16 * 16
+        span = min(int(np.ceil((f * length / near - low + 2) / 16)) * 16, most)     # sığmazsa en yakın yükseklikler taranmaz
+        if span < 16:
             return None
         xx, yy = np.meshgrid(np.arange(w) + lo[0], np.arange(h) + lo[1])
         rays = np.stack([xx / f, yy / f, np.ones_like(xx)], -1).astype("f4")
@@ -684,6 +693,18 @@ class Survey:
         top = lo[1] + h * cell
         parts, writer = [], None
         n_points = 0
+        cam, pt, _ = self.seen
+        where = {id(p): i for i, p in enumerate(self.photos)}
+
+        def reach(i, j):
+            """Çiftin taranacağı uzaklıklar: kendi gördüğü bağlantı noktalarından, payıyla."""
+            p, q = self.used[i], self.used[j]
+            z = self.points[np.unique(pt[(cam == where[id(p)]) | (cam == where[id(q)])]), 2]
+            z = z[(z > zlo) & (z < zhi)]
+            a, b = np.percentile(z, [1, 99]) if len(z) > 20 else (zlo, zhi)
+            drop = p.C[2]
+            more = .5 * (b - a) + .1 * (drop - (a + b) / 2)
+            return max(drop - min(b + more, zhi), .1 * (drop - zlo)), 1.05 * (drop - max(a - more, zlo - .2 * (drop - zlo)))
         if cloud:
             import laspy
             head = laspy.LasHeader(point_format=2, version="1.2")
@@ -696,9 +717,7 @@ class Survey:
         try:
             with ThreadPoolExecutor(min(self.threads, 3)) as pool:
                 def job(ij):
-                    i = ij[0]
-                    drop = self.used[i].C[2]
-                    return self._dense(*ij, max(drop - zhi, .1 * (drop - zlo)), 1.3 * (drop - zlo))
+                    return self._dense(*ij, *reach(*ij))
                 for step in range(0, len(pairs), 6):
                     for got in pool.map(job, pairs[step:step + 6]):
                         if got is None or not len(got[0]):
@@ -753,18 +772,19 @@ class Survey:
         return path
 
     # --- ortofoto
-    def _gains(self):
-        """Fotoğraflar arasındaki parlaklık farkını ortak noktalardan dengeler."""
+    def _gains(self, load=None, haze=5.0):
+        """Fotoğraflar arasındaki parlaklık farkını ortak noktalardan dengeler. load(fotoğraf, ölçek): gri görüntü."""
+        load = load or (lambda p, s: image(p, s, True))
         cam, pt, uv = self.seen
         index = {id(p): i for i, p in enumerate(self.photos)}
         small, tone = {}, np.zeros(len(cam))
         for p in self.used:
             i = index[id(p)]
             s = 400 / max(p.width, p.height)
-            g = cv2.GaussianBlur(image(p, s, True), (0, 0), 2)
+            g = cv2.GaussianBlur(load(p, s), (0, 0), 2)
             on = cam == i
             x = np.clip((uv[on] * s).astype(int), 0, [g.shape[1] - 1, g.shape[0] - 1])
-            tone[on] = np.log(g[x[:, 1], x[:, 0]].astype(float) + 5)
+            tone[on] = np.log(g[x[:, 1], x[:, 0]].astype(float) + haze)
             small[i] = on
         order = {index[id(p)]: k for k, p in enumerate(self.used)}
         c = np.array([order.get(i, -1) for i in range(len(self.photos))])[cam]
@@ -777,28 +797,45 @@ class Survey:
             gain -= gain.mean()
         return np.exp(np.clip(gain, -.7, .7))
 
-    def ortho(self, folder, cell=0.0):
+    def ortho_grid(self, cell=0.0):
         cell = cell or float(f"{1.2 * self.ground():.2g}")
         h0, w0 = self.dsm.shape
         w, h = int(w0 * self.cell / cell), int(h0 * self.cell / cell)
         if w * h > 1_500_000_000:
             raise PaftaError("Ortofoto çok büyük oluyor. Hücre boyutunu büyüt.")
-        gain = self._gains()
-        path = Path(folder) / "ortofoto.tif"
-        prof = raster._profile(w, h, from_origin(self.corner[0] + self.origin[0], self.corner[1] + self.origin[1], cell, cell), None, "uint8", None, 4)
-        prof |= {"crs": rasterio.crs.CRS.from_user_input(self.crs.to_wkt()), "photometric": "RGB", "alpha": "YES"}
-        filled = np.where(np.isfinite(self.dsm), self.dsm, 0).astype("f4")
-        valid = np.isfinite(self.dsm).astype("f4")
-        cache, C = {}, np.array([p.C for p in self.used])
+        return cell, w, h, from_origin(self.corner[0] + self.origin[0], self.corner[1] + self.origin[1], cell, cell)
 
-        def photo(k):
+    def ortho(self, folder, cell=0.0):
+        cell, w, h, t = self.ortho_grid(cell)
+        gain, cache = self._gains(), {}
+        path = Path(folder) / "ortofoto.tif"
+        prof = raster._profile(w, h, t, None, "uint8", None, 4)
+        prof |= {"crs": rasterio.crs.CRS.from_user_input(self.crs.to_wkt()), "photometric": "RGB", "alpha": "YES"}
+
+        def sample(k, u, v):
             if k not in cache:
                 while len(cache) >= 12:
                     cache.pop(next(iter(cache)))
                 cache[k] = image(self.used[k])  # 8 bit BGR; parlaklık düzeltmesi örneklemeden sonra
             else:
                 cache[k] = cache.pop(k)
-            return cache[k]
+            got = cv2.remap(cache[k], u, v, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            return got[:, :, ::-1] * gain[k], None
+        with raster._masked(), rasterio.open(path, "w", **prof) as dst:
+            for window, color, on in self.blend(cell, w, h, 3, sample):
+                out = np.zeros((4, *on.shape), "u1")
+                out[:3] = np.where(on, np.clip(np.moveaxis(color, -1, 0) + .5, 0, 255), 0).astype("u1")
+                out[3] = on * 255
+                dst.write(out, window=window)
+        raster._finish(str(path))
+        self.ortho_cell = cell
+        return path
+
+    def blend(self, cell, w, h, count, sample):
+        """Ortofotoyu parça parça üretir: (pencere, bantlar, dolu yerler). sample(foto no, u, v) -> (bantlar, geçerli yerler ya da None)."""
+        filled = np.where(np.isfinite(self.dsm), self.dsm, 0).astype("f4")
+        valid = np.isfinite(self.dsm).astype("f4")
+        C = np.array([p.C for p in self.used])
 
         def look(k, X, good):
             """Noktaların fotoğraftaki yeri ve ağırlığı: en dik bakan fotoğraf baskındır, geçiş yumuşaktır."""
@@ -817,48 +854,43 @@ class Survey:
             return u, v, np.where(on, np.minimum(edge * 20, 1) / (slope + .01)**4, 0).astype("f4")
         size = 1024
         blocks = [(x, y) for n, y in enumerate(range(0, h, size)) for x in list(range(0, w, size))[::1 if n % 2 == 0 else -1]]
-        with raster._masked(), rasterio.open(path, "w", **prof) as dst:
-            for n, (x0, y0) in enumerate(blocks, 1):
-                bw, bh = min(size, w - x0), min(size, h - y0)
-                gx, gy = (np.arange(x0, x0 + bw) + .5) * cell, (np.arange(y0, y0 + bh) + .5) * cell
-                mx, my = (v.astype("f4") for v in np.meshgrid(gx / self.cell - .5, gy / self.cell - .5))
-                good = cv2.remap(valid, mx, my, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT) > 0
-                if not good.any():
+        for n, (x0, y0) in enumerate(blocks, 1):
+            bw, bh = min(size, w - x0), min(size, h - y0)
+            gx, gy = (np.arange(x0, x0 + bw) + .5) * cell, (np.arange(y0, y0 + bh) + .5) * cell
+            mx, my = (v.astype("f4") for v in np.meshgrid(gx / self.cell - .5, gy / self.cell - .5))
+            good = cv2.remap(valid, mx, my, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT) > 0
+            if not good.any():
+                continue
+            weight = np.maximum(cv2.remap(valid, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE), 1e-3)
+            z = cv2.remap(filled, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) / weight
+            X = np.stack(np.broadcast_arrays(self.corner[0] + gx[None], self.corner[1] - gy[:, None], z), -1)
+            total, color = np.zeros((bh, bw), "f4"), np.zeros((bh, bw, count), "f4")
+            mid = X[bh // 2, bw // 2, :2]
+            reach = np.hypot(bw, bh) * cell / 2
+            far = np.hypot(*(C[:, :2] - mid).T)
+            close = far.min()
+            near = [k for k in np.argsort(far) if far[k] <= close + 2 * reach + 1.2 * np.median(C[:, 2] - np.median(self.points[:, 2]))]
+            # seyrek örnekte hiçbir yerde %2 pay alamayan fotoğraf açılmaz
+            rows, cols = (np.unique(np.r_[0:n_:24, n_ - 1]) for n_ in (bh, bw))
+            thin = np.ix_(rows, cols)
+            rough = np.array([look(k, X[thin], good[thin])[2] for k in near])
+            keep = (rough > .02 * rough.sum(0)).any((1, 2))
+            if not keep.any():  # yalnızca ince bir kenar dolu
+                keep[:] = True
+            for k in np.array(near)[keep]:
+                u, v, wt = look(k, X, good)
+                if not wt.any():
                     continue
-                weight = np.maximum(cv2.remap(valid, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE), 1e-3)
-                z = cv2.remap(filled, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) / weight
-                X = np.stack(np.broadcast_arrays(self.corner[0] + gx[None], self.corner[1] - gy[:, None], z), -1)
-                total, color = np.zeros((bh, bw), "f4"), np.zeros((bh, bw, 3), "f4")
-                mid = X[bh // 2, bw // 2, :2]
-                reach = np.hypot(bw, bh) * cell / 2
-                far = np.hypot(*(C[:, :2] - mid).T)
-                close = far.min()
-                near = [k for k in np.argsort(far) if far[k] <= close + 2 * reach + 1.2 * np.median(C[:, 2] - np.median(self.points[:, 2]))]
-                # seyrek örnekte hiçbir yerde %2 pay alamayan fotoğraf açılmaz
-                rows, cols = (np.unique(np.r_[0:n_:24, n_ - 1]) for n_ in (bh, bw))
-                thin = np.ix_(rows, cols)
-                rough = np.array([look(k, X[thin], good[thin])[2] for k in near])
-                keep = (rough > .02 * rough.sum(0)).any((1, 2))
-                if not keep.any():  # yalnızca ince bir kenar dolu
-                    keep[:] = True
-                for k in np.array(near)[keep]:
-                    u, v, wt = look(k, X, good)
-                    if not wt.any():
-                        continue
-                    got = cv2.remap(photo(k), u.astype("f4"), v.astype("f4"), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-                    total += wt
-                    color += got[:, :, ::-1] * (wt * gain[k])[..., None]
-                on = total > 0
-                out = np.zeros((4, bh, bw), "u1")
-                with np.errstate(all="ignore"):
-                    out[:3] = np.where(on, np.clip(np.moveaxis(color, -1, 0) / total + .5, 0, 255), 0).astype("u1")
-                out[3] = on * 255
-                dst.write(out, window=Window(x0, y0, bw, bh))
-                if n % 4 == 0 or n == len(blocks):
-                    self.report(f"Ortofoto: {n}/{len(blocks)}")
-        raster._finish(str(path))
-        self.ortho_cell = cell
-        return path
+                got, seen = sample(k, u.astype("f4"), v.astype("f4"))
+                if seen is not None:
+                    wt = wt * seen
+                total += wt
+                color += got * wt[..., None]
+            on = total > 0
+            color /= np.maximum(total, 1e-12)[..., None]
+            yield Window(x0, y0, bw, bh), color, on
+            if n % 4 == 0 or n == len(blocks):
+                self.report(f"Ortofoto: {n}/{len(blocks)}")
 
     # --- sonuçlar
     def cameras(self):
@@ -882,23 +914,38 @@ class Survey:
         return pd.DataFrame([(a, float(b)) for a, b in rows], columns=["ölçü", "değer"])
 
 
-def process(paths, folder, crs=None, quality="Normal", dsm_cell=0.0, ortho_cell=0.0, control=None, cloud=True, model3d=False, report=lambda text: None):
-    """Bütün adımlar. Döner: katmanlar (üstteki önce değil; ortofoto, yüzey modeli, fotoğraflar, rapor)."""
+def process(paths, folder, crs=None, quality="Normal", dsm_cell=0.0, ortho_cell=0.0, control=None, cloud=True, model3d=False, multispectral=None, report=lambda text: None):
+    """Bütün adımlar. multispectral: None ise fotoğraflardan anlaşılır. Döner: katmanlar (üstteki önce değil; ortofoto, yüzey modeli, fotoğraflar, rapor)."""
     folder = Path(folder)
     if not folder.is_dir():
         raise PaftaError(f"Klasör yok: {folder}")
-    taken = [n for n in ("ortofoto.tif", "yuzey_modeli.tif", "nokta_bulutu.laz", "model.glb", "model.obj") if (folder / n).exists()]
+    taken = [n for n in ("ortofoto.tif", "ndvi.tif", "yuzey_modeli.tif", "nokta_bulutu.laz", "model.glb", "model.obj") if (folder / n).exists()]
     if taken:
         raise PaftaError(f"Klasörde {', '.join(taken)} zaten var. Boş bir klasör seç.")
-    s = Survey(paths, crs, quality, report, control).align()
+    from . import multispectral as ms
+    if multispectral is None:
+        multispectral = ms.looks_multispectral(paths)
+    if multispectral:
+        s = ms.prepare(paths, crs, quality, report, control).align()
+        ms.align_bands(s)       # çakışmayan bant uzun hesaptan önce anlaşılsın
+    else:
+        s = Survey(paths, crs, quality, report, control).align()
     dsm = open_raster(str(s.model(folder, dsm_cell, cloud)))
-    ortho = open_raster(str(s.ortho(folder, ortho_cell)))
+    ortho = open_raster(str(ms.ortho(s, folder, ortho_cell) if multispectral else s.ortho(folder, ortho_cell)))
     ortho.name, dsm.name, dsm.visible = "Ortofoto", "Yüzey modeli", False
     note = s.summary()
+    if multispectral:
+        note = pd.concat([note, pd.DataFrame(ms.rows(s), columns=note.columns)], ignore_index=True)
     cams = Layer("Fotoğraf konumları", s.cameras())
     cams.visible, cams.size = False, 5.0
     table = Layer("Drone raporu", gpd.GeoDataFrame(note, geometry=[None] * len(note)))
     out = [ortho, dsm, cams, table]
+    if multispectral and {"red", "nir"} <= set(s.bands):
+        from . import imagery
+        report("Bitki indeksi (NDVI) hesaplanıyor")
+        ndvi = imagery.index(ortho, folder / "ndvi.tif", next(iter(imagery.INDICES)), {"red": s.bands.index("red") + 1, "nir": s.bands.index("nir") + 1})
+        ndvi.name, ndvi.visible = "NDVI", False
+        out.insert(1, ndvi)
     if model3d:
         from . import meshmodel
         parts = meshmodel.build(s, report=report)
